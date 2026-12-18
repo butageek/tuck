@@ -1,0 +1,45 @@
+# Continuous integration: format check, clippy, core/CLI tests, and frontend build.
+#
+# Deliberately not triggered on every push to main — runs on pull requests and
+# on demand via `gh workflow run ci.yml`. Version tags run full Windows builds
+# and packaging via release.yml.
+
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Format check
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy -p tuck-core -p tuck-cli --all-targets -- -D warnings
+
+      - name: Unit & integration tests
+        run: cargo test -p tuck-core -p tuck-cli
+
+      - name: Frontend build
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
