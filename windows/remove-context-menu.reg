@@ -1,0 +1,9 @@
+Windows Registry Editor Version 5.00
+
+; Remove the Tuck context-menu entries added by context-menu.reg
+; (the NSIS uninstaller removes its own entries automatically).
+
+[-HKEY_CLASSES_ROOT\*\shell\Tuck]
+[-HKEY_CLASSES_ROOT\Directory\shell\Tuck]
+[-HKEY_CLASSES_ROOT\Directory\Background\shell\Tuck]
+[-HKEY_CLASSES_ROOT\.tuck\shell\TuckDecrypt]

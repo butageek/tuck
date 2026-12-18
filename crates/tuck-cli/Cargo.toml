@@ -1,0 +1,14 @@
+[package]
+name = "tuck-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tuck command-line harness over tuck-core"
+
+[[bin]]
+name = "tuck-cli"
+path = "src/main.rs"
+
+[dependencies]
+tuck-core = { path = "../tuck-core" }
+zeroize = { version = "1", features = ["alloc"] }

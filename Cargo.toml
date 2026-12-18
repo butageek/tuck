@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tuck-core",
+    "crates/tuck-cli",
+    "src-tauri",
+]
+default-members = ["crates/tuck-core", "crates/tuck-cli"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+strip = true

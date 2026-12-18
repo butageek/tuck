@@ -1,0 +1,35 @@
+Windows Registry Editor Version 5.00
+
+; Tuck classic context-menu entries for portable/manual installs.
+; The NSIS installer registers these automatically (see
+; src-tauri/windows/installer-hooks.nsh) — this file is only needed when
+; running Tuck.exe without the installer. Edit the paths below to wherever
+; you placed Tuck.exe, then double-click to merge.
+
+[HKEY_CLASSES_ROOT\*\shell\Tuck]
+@="Tuck"
+"Icon"="C:\\Program Files\\Tuck\\Tuck.exe"
+
+[HKEY_CLASSES_ROOT\*\shell\Tuck\command]
+@="\"C:\\Program Files\\Tuck\\Tuck.exe\" \"%1\""
+
+[HKEY_CLASSES_ROOT\Directory\shell\Tuck]
+@="Tuck"
+"Icon"="C:\\Program Files\\Tuck\\Tuck.exe"
+
+[HKEY_CLASSES_ROOT\Directory\shell\Tuck\command]
+@="\"C:\\Program Files\\Tuck\\Tuck.exe\" \"%1\""
+
+[HKEY_CLASSES_ROOT\Directory\Background\shell\Tuck]
+@="Tuck"
+"Icon"="C:\\Program Files\\Tuck\\Tuck.exe"
+
+[HKEY_CLASSES_ROOT\Directory\Background\shell\Tuck\command]
+@="\"C:\\Program Files\\Tuck\\Tuck.exe\" \"%V\""
+
+[HKEY_CLASSES_ROOT\.tuck\shell\TuckDecrypt]
+@="Decrypt with Tuck"
+"Icon"="C:\\Program Files\\Tuck\\Tuck.exe"
+
+[HKEY_CLASSES_ROOT\.tuck\shell\TuckDecrypt\command]
+@="\"C:\\Program Files\\Tuck\\Tuck.exe\" \"%1\""

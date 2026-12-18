@@ -1,0 +1,22 @@
+[package]
+name = "tuck-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tuck desktop GUI (Tauri v2)"
+
+[[bin]]
+name = "tuck"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tuck-core = { path = "../crates/tuck-core" }
+zeroize = { version = "1", features = ["alloc"] }
+

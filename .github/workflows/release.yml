@@ -1,0 +1,140 @@
+# Release: pushing a version tag (v0.1.0) builds Tuck on windows-latest
+# and publishes a GitHub Release with:
+#
+#   tuck-<version>-win64.zip      tuck.exe (+ WebView2Loader.dll when needed)
+#                                  - the install unit tools/install.ps1 fetches
+#   Tuck_<version>_x64-setup.exe  the NSIS installer (same build)
+#   SHA256SUMS.txt                checksums - install.ps1 verifies the zip
+#   release notes                 commits since the previous tag
+#
+# Follows pound's release.yml (same author). Built with the MSVC toolchain:
+# WebView2Loader is linked STATICALLY there, so the zip needs no DLL; the
+# mingw (windows-gnu) cross-build imports it dynamically, which is why the
+# packaging step copies WebView2Loader.dll into the zip when one sits next
+# to the exe. The asset name pattern `tuck-<version>-win64.zip` is a
+# contract with tools/install.ps1 and README.md - rename it there too.
+#
+# Version truth: the tag must equal `version` in src-tauri/tauri.conf.json.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # required to create the release
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # full history: needed to list commits since the previous tag
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Verify the tag matches the version (tauri.conf.json, the one source)
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          CONF_VER="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          if ! [[ "$TAG_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Not a release tag (expected vX.Y.Z): $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          if [ "$TAG_VER" != "$CONF_VER" ]; then
+            echo "Version mismatch: tag=$TAG_VER tauri.conf.json=$CONF_VER" >&2
+            echo "Bump version in src-tauri/tauri.conf.json, commit, then tag that commit." >&2
+            exit 1
+          fi
+          echo "Releasing $CONF_VER"
+
+      - name: Unit tests
+        run: cargo test -p tuck-core -p tuck-cli
+
+      - name: Build the NSIS installer (Tauri CLI - embeds the frontend)
+        shell: bash
+        run: |
+          npm --prefix ui ci
+          npx --prefix ui tauri build --bundles nsis
+
+      - name: Package the release zip + SHA256SUMS.txt
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          # release-out/, never dist/: Vite owns ui/dist and empties it.
+          mkdir -p release-out/stage
+          cp target/release/tuck.exe release-out/stage/
+          # The mingw cross-build needs the loader beside the exe; the MSVC
+          # build links it statically and simply has no file to copy.
+          if [ -f target/release/WebView2Loader.dll ]; then
+            cp target/release/WebView2Loader.dll release-out/stage/
+          fi
+          python -c "
+          import pathlib, zipfile
+          stage = pathlib.Path('release-out/stage')
+          out = pathlib.Path('release-out') / f'tuck-${VER}-win64.zip'
+          with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
+              for p in sorted(stage.rglob('*')):
+                  if p.is_file():
+                      zf.write(p, p.relative_to(stage))
+          print(out)
+          "
+          rm -rf release-out/stage
+          cp target/release/bundle/nsis/Tuck_${VER}_x64-setup.exe release-out/
+          (cd release-out && sha256sum tuck-*-win64.zip Tuck_*-setup.exe > SHA256SUMS.txt)
+          # Read the zip back before the release exists.
+          python -c "
+          import glob, zipfile
+          for z in glob.glob('release-out/*.zip'):
+              with zipfile.ZipFile(z) as zf:
+                  bad = zf.testzip()
+                  assert bad is None, bad
+                  print(z, zf.namelist())
+          "
+          ls -l release-out
+          cat release-out/SHA256SUMS.txt
+
+      - name: Compose release notes from commits since the previous tag
+        shell: bash
+        run: |
+          PREV="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
+          if [ -n "$PREV" ]; then
+            {
+              echo "## What's Changed"
+              git log --oneline "${PREV}..${GITHUB_REF_NAME}" \
+                | sed 's/^\([0-9a-f]\{7,\}\) /- `\1` /'
+              echo
+              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...${GITHUB_REF_NAME}"
+            } > release-out/release-notes.md
+          fi
+
+      - name: Create (or update) the GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Idempotent: re-pushing/moving a tag updates the existing release
+          # instead of failing on the name conflict.
+          NOTES_ARGS=(--title "${GITHUB_REF_NAME}")
+          if [ -s release-out/release-notes.md ]; then
+            NOTES_ARGS+=(--notes-file release-out/release-notes.md)
+          else
+            NOTES_ARGS+=(--generate-notes)
+          fi
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" release-out/tuck-*-win64.zip release-out/Tuck_*-setup.exe release-out/SHA256SUMS.txt --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" release-out/tuck-*-win64.zip release-out/Tuck_*-setup.exe release-out/SHA256SUMS.txt "${NOTES_ARGS[@]}"
+          fi

@@ -1,0 +1,41 @@
+:root {
+  color-scheme: light dark;
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { padding: 20px; display: flex; flex-direction: column; gap: 16px; max-width: 640px; margin: 0 auto; }
+header { display: flex; align-items: center; gap: 12px; }
+h1 { font-size: 22px; margin: 0; }
+.hidden { display: none !important; }
+.badge { background: #0f766e; color: #fff; border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+#drop-zone {
+  border: 2px dashed #94a3b8; border-radius: 10px; padding: 24px 16px;
+  text-align: center; display: flex; flex-direction: column; gap: 10px; align-items: center;
+}
+#drop-zone.drag-over { border-color: #0f766e; background: rgba(15, 118, 110, 0.08); }
+.selected-path { font-weight: 600; word-break: break-all; margin: 0; }
+.target-preview { color: #64748b; margin: 0; word-break: break-all; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.row.actions { justify-content: stretch; }
+button { padding: 8px 16px; border-radius: 8px; border: 1px solid #94a3b8; background: transparent; cursor: pointer; font: inherit; }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: #0f766e; color: #fff; border-color: #0f766e; flex: 1; }
+button.danger { background: #b91c1c; color: #fff; border-color: #b91c1c; }
+button.small { padding: 4px 10px; font-size: 13px; }
+.field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.password-row { display: flex; gap: 8px; }
+.password-row input { flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid #94a3b8; font: inherit; }
+.progress-track { height: 10px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+#progress-bar { height: 100%; width: 0%; background: #0f766e; transition: width 120ms linear; }
+#progress-label { margin: 4px 0 0; font-size: 13px; color: #64748b; }
+.status { color: #15803d; margin: 0; word-break: break-all; }
+.error { color: #b91c1c; margin: 0; word-break: break-all; }
+.note { color: #94a3b8; font-size: 12px; margin: 0; }
+.modal {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.4);
+  display: flex; align-items: center; justify-content: center;
+}
+.modal-card { background: canvas; border-radius: 12px; padding: 20px; max-width: 520px; margin: 16px; }
+.modal-card p { white-space: pre-line; word-break: break-all; }
+.modal-card button.primary { background: #0f766e; color: #fff; border-color: #0f766e; }

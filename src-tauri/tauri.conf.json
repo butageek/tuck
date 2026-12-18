@@ -1,0 +1,63 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tuck",
+  "version": "0.1.0",
+  "identifier": "com.tuck.desktop",
+  "build": {
+    "beforeDevCommand": "npm --prefix ../ui run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm --prefix ../ui run build",
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Tuck",
+        "width": 580,
+        "height": 680,
+        "minWidth": 480,
+        "minHeight": 540,
+        "resizable": true,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico",
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png"
+    ],
+    "category": "Utility",
+    "shortDescription": "Minimal local file and folder encryption",
+    "longDescription": "Tuck encrypts a single file or folder into a .tuck file (Argon2id + XChaCha20-Poly1305) and decrypts it back. No tray, no daemon, originals are kept.",
+    "fileAssociations": [
+      {
+        "ext": ["tuck"],
+        "name": "Tuck Encrypted File",
+        "description": "Encrypted file created by Tuck",
+        "role": "Viewer",
+        "mimeType": "application/octet-stream"
+      }
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "digestAlgorithm": "sha256",
+      "nsis": {
+        "installerHooks": "windows/installer-hooks.nsh",
+        "languages": ["English", "SimpChinese"]
+      }
+    }
+  }
+}
