@@ -38,31 +38,45 @@
       </header>
 
       <section id="drop-zone" tabindex="0">
-        <p id="drop-hint">Drop a file or folder here</p>
-        <p id="selected-path" class="selected-path hidden"></p>
+        <p id="drop-hint">Drop files or folders here</p>
+        <ul id="selected-list" class="selected-list hidden"></ul>
         <p id="target-preview" class="target-preview"></p>
         <div class="row">
-          <button id="browse-file" type="button">Choose file…</button>
-          <button id="browse-folder" type="button">Choose folder…</button>
+          <button id="browse-file" type="button">Choose files…</button>
+          <button id="browse-folder" type="button">Choose folders…</button>
           <button id="clear-selection" type="button" class="hidden">Clear</button>
         </div>
       </section>
 
+      <p id="mode-desc" class="mode-desc hidden"></p>
+
       <section>
-        <label class="field">
-          <span>Password</span>
+        <div class="field">
+          <label for="password">Password</label>
           <span class="password-row">
             <input id="password" type="password" autocomplete="current-password" />
-            <button id="toggle-password" type="button" class="small">Show</button>
+            <button id="toggle-password" type="button" class="reveal" tabindex="-1" aria-label="Show password" aria-pressed="false" title="Show password">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" />
+                <circle cx="12" cy="12" r="3" />
+                <path class="eye-slash" d="M4 4l16 16" />
+              </svg>
+            </button>
           </span>
-        </label>
-        <label class="field" id="confirm-row">
-          <span>Confirm password</span>
+        </div>
+        <div class="field" id="confirm-row">
+          <label for="password-confirm">Confirm password</label>
           <span class="password-row">
             <input id="password-confirm" type="password" autocomplete="new-password" />
-            <button id="toggle-confirm" type="button" class="small">Show</button>
+            <button id="toggle-confirm" type="button" class="reveal" tabindex="-1" aria-label="Show password" aria-pressed="false" title="Show password">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" />
+                <circle cx="12" cy="12" r="3" />
+                <path class="eye-slash" d="M4 4l16 16" />
+              </svg>
+            </button>
           </span>
-        </label>
+        </div>
       </section>
 
       <section id="progress-wrap" class="hidden">

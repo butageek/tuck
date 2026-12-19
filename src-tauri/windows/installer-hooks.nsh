@@ -14,11 +14,13 @@
   ; Files (all files, *\shell)
   WriteRegStr SHCTX "Software\Classes\*\shell\Tuck" "" "Tuck"
   WriteRegStr SHCTX "Software\Classes\*\shell\Tuck" "Icon" "$INSTDIR\${MAINBINARYNAME}.exe"
+  WriteRegStr SHCTX "Software\Classes\*\shell\Tuck" "MultiSelectModel" "Player"
   WriteRegStr SHCTX "Software\Classes\*\shell\Tuck\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
 
   ; Folders (Directory\shell)
   WriteRegStr SHCTX "Software\Classes\Directory\shell\Tuck" "" "Tuck"
   WriteRegStr SHCTX "Software\Classes\Directory\shell\Tuck" "Icon" "$INSTDIR\${MAINBINARYNAME}.exe"
+  WriteRegStr SHCTX "Software\Classes\Directory\shell\Tuck" "MultiSelectModel" "Player"
   WriteRegStr SHCTX "Software\Classes\Directory\shell\Tuck\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
 
   ; Directory background (right-click inside a folder) — same verb, %V = folder path
@@ -32,12 +34,14 @@
   ${If} $0 != ""
     WriteRegStr SHCTX "Software\Classes\$0\shell\TuckDecrypt" "" "Decrypt with Tuck"
     WriteRegStr SHCTX "Software\Classes\$0\shell\TuckDecrypt" "Icon" "$INSTDIR\${MAINBINARYNAME}.exe"
+    WriteRegStr SHCTX "Software\Classes\$0\shell\TuckDecrypt" "MultiSelectModel" "Player"
     WriteRegStr SHCTX "Software\Classes\$0\shell\TuckDecrypt\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
   ${EndIf}
 
   ; Extension-key fallback (harmless if the ProgId verb above is the active one)
   WriteRegStr SHCTX "Software\Classes\.tuck\shell\TuckDecrypt" "" "Decrypt with Tuck"
   WriteRegStr SHCTX "Software\Classes\.tuck\shell\TuckDecrypt" "Icon" "$INSTDIR\${MAINBINARYNAME}.exe"
+  WriteRegStr SHCTX "Software\Classes\.tuck\shell\TuckDecrypt" "MultiSelectModel" "Player"
   WriteRegStr SHCTX "Software\Classes\.tuck\shell\TuckDecrypt\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
 
   ; Tell Explorer to refresh associations/context menus now (no reboot/logoff).

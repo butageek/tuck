@@ -5,20 +5,23 @@ import { open } from "@tauri-apps/plugin-dialog";
 
 const $ = (id) => document.getElementById(id);
 const els = {
-  dropZone: $("drop-zone"), dropHint: $("drop-hint"), selectedPath: $("selected-path"),
-  targetPreview: $("target-preview"), badge: $("mode-badge"), password: $("password"),
+  dropZone: $("drop-zone"), dropHint: $("drop-hint"), selectedList: $("selected-list"),
+  targetPreview: $("target-preview"), badge: $("mode-badge"), modeDesc: $("mode-desc"),
+  password: $("password"),
   passwordConfirm: $("password-confirm"), confirmRow: $("confirm-row"),
   progressWrap: $("progress-wrap"), progressBar: $("progress-bar"), progressLabel: $("progress-label"),
   startBtn: $("start-btn"), cancelBtn: $("cancel-btn"), status: $("status"), error: $("error"),
-  clearBtn: $("clear-selection"),
+  clearBtn: $("clear-selection"), browseFile: $("browse-file"), browseFolder: $("browse-folder"),
   modal: $("overwrite-modal"), modalText: $("overwrite-text"),
 };
 
-let selectedPath = null; // string
-let mode = null; // "encrypt" | "decrypt"
-let preview = null; // {mode, target_path, renamed_target_path, target_exists, kind}
+let selectedPaths = [];
+let mode = null; // "encrypt" | "decrypt" | null
+let previews = []; // Preview[] aligned with selectedPaths
 let previewSeq = 0;
 let running = false;
+let deferredPaths = [];
+let progressPrefix = "";
 
 function setError(msg) {
   els.error.textContent = msg || "";
@@ -37,67 +40,186 @@ function baseName(p) {
   const parts = String(p).split(/[\\/]/).filter(Boolean);
   return parts.length ? parts[parts.length - 1] : String(p);
 }
-
-function refreshStartEnabled() {
-  els.startBtn.disabled = running || !selectedPath || !els.password.value;
-  els.startBtn.textContent = mode === "decrypt" ? "Decrypt" : "Encrypt";
+function isTuckPath(p) {
+  return String(p).toLowerCase().endsWith(".tuck");
+}
+function computeMode(paths = selectedPaths) {
+  if (!paths.length) return null;
+  let tuckCount = 0;
+  for (const p of paths) if (isTuckPath(p)) tuckCount++;
+  if (tuckCount === paths.length) return "decrypt";
+  if (tuckCount === 0) return "encrypt";
+  return "mixed";
 }
 
-function applyPreview(pv) {
-  preview = pv;
-  mode = pv.mode;
-  els.badge.textContent = mode === "decrypt" ? "Decrypt .tuck" : "Encrypt";
-  els.badge.classList.remove("hidden");
-  els.confirmRow.classList.toggle("hidden", mode === "decrypt");
-  els.targetPreview.textContent = `Output: ${pv.target_path}` +
-    (pv.target_exists ? " (already exists)" : "");
+function refreshStartEnabled() {
+  els.startBtn.disabled =
+    running || selectedPaths.length === 0 || !mode || !els.password.value;
+  els.startBtn.textContent = mode === "decrypt" ? "Decrypt" : "Encrypt";
+  els.browseFile.disabled = running;
+  els.browseFolder.disabled = running;
+  els.clearBtn.disabled = running;
+  for (const btn of els.selectedList.querySelectorAll("button.remove")) {
+    btn.disabled = running;
+  }
+}
+
+function renderSelection() {
+  els.selectedList.textContent = "";
+  for (const path of selectedPaths) {
+    const li = document.createElement("li");
+    const pathSpan = document.createElement("span");
+    pathSpan.className = "path";
+    pathSpan.textContent = path;
+    pathSpan.title = path;
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "remove";
+    removeBtn.textContent = "×";
+    removeBtn.title = "Remove";
+    removeBtn.setAttribute("aria-label", `Remove ${path}`);
+    removeBtn.disabled = running;
+    removeBtn.addEventListener("click", () => removePath(path));
+    li.append(pathSpan, removeBtn);
+    els.selectedList.append(li);
+  }
+  const hasSelection = selectedPaths.length > 0;
+  els.selectedList.classList.toggle("hidden", !hasSelection);
+  els.dropHint.classList.toggle("hidden", hasSelection);
+  els.clearBtn.classList.toggle("hidden", !hasSelection);
+}
+
+function renderTargetPreview() {
+  if (!previews.length) {
+    els.targetPreview.textContent = "";
+    return;
+  }
+  if (previews.length === 1) {
+    const pv = previews[0];
+    els.targetPreview.textContent = `Output: ${pv.target_path}` +
+      (pv.target_exists ? " (already exists)" : "");
+    return;
+  }
+  const existing = previews.filter((pv) => pv.target_exists).length;
+  let text = `Outputs: ${previews.length} items next to each source`;
+  if (existing > 0) {
+    text += existing === 1 ? " (1 already exists)" : ` (${existing} already exist)`;
+  }
+  els.targetPreview.textContent = text;
 }
 
 // Fast, password-free preview (mode/target guess). Never runs Argon2.
 async function refreshPreview() {
-  if (!selectedPath) return;
+  const paths = selectedPaths.slice();
   const seq = ++previewSeq;
-  const pathAtCall = selectedPath;
-  try {
-    const pv = await invoke("preview_path", { path: pathAtCall });
-    if (seq !== previewSeq || selectedPath !== pathAtCall) return;
-    applyPreview(pv);
-    setError("");
-  } catch (e) {
-    if (seq !== previewSeq || selectedPath !== pathAtCall) return;
-    preview = null;
-    mode = pathAtCall.toLowerCase().endsWith(".tuck") ? "decrypt" : "encrypt";
-    els.badge.textContent = mode === "decrypt" ? "Decrypt .tuck" : "Encrypt";
-    els.badge.classList.remove("hidden");
-    els.confirmRow.classList.toggle("hidden", mode === "decrypt");
-    els.targetPreview.textContent = "";
-    setError(String(e));
+  if (!paths.length || computeMode(paths) === "mixed") {
+    previews = [];
+    renderTargetPreview();
+    refreshStartEnabled();
+    return;
   }
+  const results = await Promise.all(
+    paths.map((path) =>
+      invoke("preview_path", { path }).then(
+        (pv) => ({ ok: true, pv }),
+        (err) => ({ ok: false, err })
+      )
+    )
+  );
+  if (seq !== previewSeq) return;
+  const failed = results.find((r) => !r.ok);
+  if (failed) {
+    previews = [];
+    renderTargetPreview();
+    setError(String(failed.err));
+    refreshStartEnabled();
+    return;
+  }
+  previews = results.map((r) => r.pv);
+  setError("");
+  renderTargetPreview();
   refreshStartEnabled();
 }
 
-async function selectPath(path) {
-  if (!path) return;
-  selectedPath = path;
-  preview = null;
-  els.selectedPath.textContent = path;
-  els.selectedPath.classList.remove("hidden");
-  els.dropHint.classList.add("hidden");
-  els.clearBtn.classList.remove("hidden");
+function applySelectionState() {
+  const computed = computeMode();
+  mode = computed === "mixed" ? null : computed;
+  renderSelection();
+  if (mode) document.body.dataset.mode = mode;
+  else delete document.body.dataset.mode;
+  if (mode === "decrypt") {
+    els.badge.textContent = "Decrypt mode";
+    els.modeDesc.textContent =
+      "Decrypting selected .tuck files: enter the password. Each original is restored next to its .tuck file.";
+  } else if (mode === "encrypt") {
+    els.badge.textContent = "Encrypt mode";
+    els.modeDesc.textContent =
+      "Encrypting selected items: enter and confirm a password. Each item becomes a .tuck file next to its source.";
+  } else {
+    els.badge.textContent = "";
+  }
+  els.badge.classList.toggle("hidden", !mode);
+  els.modeDesc.classList.toggle("hidden", !mode);
+  els.confirmRow.classList.toggle("hidden", mode === "decrypt");
+  if (computed === "mixed") {
+    previewSeq++;
+    previews = [];
+    renderTargetPreview();
+    setError("Select either .tuck files to decrypt or other files/folders to encrypt, not both.");
+    refreshStartEnabled();
+    return;
+  }
+  refreshStartEnabled();
+  if (!selectedPaths.length) {
+    previewSeq++;
+    previews = [];
+    renderTargetPreview();
+    return;
+  }
+  refreshPreview();
+}
+
+function addPaths(paths) {
+  const list = (Array.isArray(paths) ? paths : [paths])
+    .filter((p) => typeof p === "string" && p.trim().length > 0);
+  if (!list.length) return;
+  if (running) {
+    deferredPaths.push(...list);
+    return;
+  }
+  let added = false;
+  for (const p of list) {
+    if (!selectedPaths.includes(p)) {
+      selectedPaths.push(p);
+      added = true;
+    }
+  }
+  if (!added) return;
   setStatus(""); setError("");
-  await refreshPreview();
+  applySelectionState();
+}
+
+function removePath(path) {
+  if (running) return;
+  const idx = selectedPaths.indexOf(path);
+  if (idx === -1) return;
+  selectedPaths.splice(idx, 1);
+  setStatus(""); setError("");
+  applySelectionState();
 }
 
 function clearSelection() {
-  selectedPath = null; mode = null; preview = null;
-  previewSeq++;
-  els.selectedPath.classList.add("hidden");
-  els.dropHint.classList.remove("hidden");
-  els.targetPreview.textContent = "";
-  els.badge.classList.add("hidden");
-  els.clearBtn.classList.add("hidden");
-  els.confirmRow.classList.remove("hidden");
-  refreshStartEnabled();
+  if (running) return;
+  selectedPaths = [];
+  setStatus(""); setError("");
+  applySelectionState();
+}
+
+function flushDeferredPaths() {
+  if (!deferredPaths.length) return;
+  const list = deferredPaths;
+  deferredPaths = [];
+  addPaths(list);
 }
 
 // Returns "rename" | "overwrite" | null (cancel).
@@ -122,73 +244,104 @@ function askConflict(target, renamed) {
   });
 }
 
+function itemError(path, err, total) {
+  return total > 1 ? `${baseName(path)}: ${err}` : String(err);
+}
+
+function completedStatus(completed, total) {
+  if (!completed.length) return "";
+  if (completed.length === total) {
+    return completed.length === 1 ? `Done: ${completed[0]}` : `Done: ${completed.length} items`;
+  }
+  return `Completed ${completed.length} of ${total} items.`;
+}
+
 async function start() {
-  if (running || !selectedPath) return;
+  if (running || selectedPaths.length === 0 || !mode) return;
   const password = els.password.value;
   if (!password) { setError("Enter a password."); return; }
   if (mode === "encrypt" && password !== els.passwordConfirm.value) {
     setError("Passwords do not match."); return;
   }
-  const pathAtStart = selectedPath;
+  const pathsAtStart = selectedPaths.slice();
   const modeAtStart = mode;
+  const total = pathsAtStart.length;
+  const completed = [];
+  let succeededAll = false;
   running = true;
+  setError(""); setStatus("");
   refreshStartEnabled();
   try {
-    // Authoritative inspection at click time. For decrypt this verifies
-    // the password first: a wrong password errors here, before any modal.
-    let pv;
-    if (modeAtStart === "decrypt") {
+    for (let i = 0; i < total; i++) {
+      const path = pathsAtStart[i];
+      // Authoritative inspection at click time. For decrypt this verifies
+      // the password first: a wrong password errors here, before any modal.
+      let pv;
       try {
-        pv = await invoke("inspect_tuck_cmd", { path: pathAtStart, password });
+        pv = modeAtStart === "decrypt"
+          ? await invoke("inspect_tuck_cmd", { path, password })
+          : await invoke("preview_path", { path });
       } catch (e) {
-        if (selectedPath === pathAtStart) setError(String(e));
+        setError(itemError(path, e, total));
+        setStatus(completedStatus(completed, total));
         return;
       }
-    } else {
-      await refreshPreview();
-      pv = preview;
-    }
-    if (selectedPath !== pathAtStart || !pv) return;
 
-    let conflict = "fail";
-    if (pv.target_exists) {
-      els.progressWrap.classList.add("hidden");
-      const choice = await askConflict(pv.target_path, pv.renamed_target_path);
-      if (!choice || selectedPath !== pathAtStart) return;
-      conflict = choice;
+      let conflict = "fail";
+      if (pv.target_exists) {
+        const choice = await askConflict(pv.target_path, pv.renamed_target_path);
+        if (!choice) {
+          setStatus(completedStatus(completed, total));
+          return;
+        }
+        conflict = choice;
+      }
+
+      progressPrefix = total > 1 ? `${i + 1}/${total} ${baseName(path)}` : "";
+      els.progressWrap.classList.remove("hidden");
+      els.progressBar.style.width = "0%";
+      els.progressLabel.textContent = "";
+      els.cancelBtn.classList.remove("hidden");
+      try {
+        const out = modeAtStart === "decrypt"
+          ? await invoke("decrypt_path_cmd", { path, password, conflict })
+          : await invoke("encrypt_path_cmd", { path, password, conflict });
+        completed.push(out);
+      } catch (e) {
+        setError(itemError(path, e, total));
+        setStatus(completedStatus(completed, total));
+        return;
+      } finally {
+        els.cancelBtn.classList.add("hidden");
+        els.progressWrap.classList.add("hidden");
+        progressPrefix = "";
+      }
     }
-    setError(""); setStatus("");
-    els.progressWrap.classList.remove("hidden");
-    els.progressBar.style.width = "0%";
-    els.cancelBtn.classList.remove("hidden");
-    try {
-      const out = modeAtStart === "decrypt"
-        ? await invoke("decrypt_path_cmd", { path: pathAtStart, password, conflict })
-        : await invoke("encrypt_path_cmd", { path: pathAtStart, password, conflict });
-      setStatus(`Done: ${out}`);
-      els.password.value = "";
-      els.passwordConfirm.value = "";
-      if (selectedPath === pathAtStart) await refreshPreview();
-    } catch (e) {
-      if (selectedPath === pathAtStart) setError(String(e));
-    } finally {
-      els.cancelBtn.classList.add("hidden");
-      els.progressWrap.classList.add("hidden");
-    }
+    setStatus(completedStatus(completed, total));
+    succeededAll = true;
   } finally {
     running = false;
+    if (succeededAll) {
+      resetPasswordFields();
+      selectedPaths = [];
+      setError("");
+      applySelectionState();
+    }
     refreshStartEnabled();
+    flushDeferredPaths();
   }
 }
 
 // --- wiring ---
-$("browse-file").addEventListener("click", async () => {
-  const p = await open({ multiple: false, directory: false });
-  if (p) selectPath(p);
+els.browseFile.addEventListener("click", async () => {
+  if (running) return;
+  const picked = await open({ multiple: true, directory: false });
+  if (picked) addPaths(Array.isArray(picked) ? picked : [picked]);
 });
-$("browse-folder").addEventListener("click", async () => {
-  const p = await open({ multiple: false, directory: true });
-  if (p) selectPath(p);
+els.browseFolder.addEventListener("click", async () => {
+  if (running) return;
+  const picked = await open({ multiple: true, directory: true });
+  if (picked) addPaths(Array.isArray(picked) ? picked : [picked]);
 });
 els.clearBtn.addEventListener("click", clearSelection);
 els.startBtn.addEventListener("click", start);
@@ -198,41 +351,83 @@ els.cancelBtn.addEventListener("click", async () => { await invoke("cancel_opera
 els.password.addEventListener("input", refreshStartEnabled);
 els.passwordConfirm.addEventListener("input", refreshStartEnabled);
 
+function onPasswordKeydown(event) {
+  if (event.key === "Enter" && !event.isComposing) {
+    event.preventDefault();
+    if (!els.startBtn.disabled) start();
+  }
+}
+els.password.addEventListener("keydown", onPasswordKeydown);
+els.passwordConfirm.addEventListener("keydown", onPasswordKeydown);
+
+function setPasswordRevealed(btnId, input, show) {
+  const btn = $(btnId);
+  input.type = show ? "text" : "password";
+  btn.classList.toggle("revealed", show);
+  btn.setAttribute("aria-pressed", String(show));
+  btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+  btn.title = show ? "Hide password" : "Show password";
+}
+
+function resetPasswordFields() {
+  els.password.value = "";
+  els.passwordConfirm.value = "";
+  setPasswordRevealed("toggle-password", els.password, false);
+  setPasswordRevealed("toggle-confirm", els.passwordConfirm, false);
+}
+
 function wireToggle(btnId, input) {
-  $(btnId).addEventListener("click", () => {
+  const btn = $(btnId);
+  // Keep focus in the input while clicking the eye button.
+  btn.addEventListener("mousedown", (event) => event.preventDefault());
+  btn.addEventListener("click", () => {
     const show = input.type === "password";
-    input.type = show ? "text" : "password";
-    $(btnId).textContent = show ? "Hide" : "Show";
+    setPasswordRevealed(btnId, input, show);
+    input.focus({ preventScroll: true });
   });
 }
 wireToggle("toggle-password", els.password);
 wireToggle("toggle-confirm", els.passwordConfirm);
 
-// Drag & drop (Tauri webview events)
+// Drag & drop (Tauri webview events). Additional drops append to the list.
 getCurrentWebview().onDragDropEvent((event) => {
   const p = event.payload;
   if (p.type === "over" || p.type === "enter") els.dropZone.classList.add("drag-over");
   else if (p.type === "leave" || p.type === "cancel") els.dropZone.classList.remove("drag-over");
   else if (p.type === "drop") {
     els.dropZone.classList.remove("drag-over");
-    if (p.paths && p.paths.length > 0) selectPath(p.paths[0]);
+    if (Array.isArray(p.paths) && p.paths.length) addPaths(p.paths);
   }
 }).catch(() => {});
 
 // Progress events from the Rust core
 listen("tuck-progress", (event) => {
   const { done, total } = event.payload;
+  const prefix = progressPrefix ? `${progressPrefix} — ` : "";
   if (total > 0) {
     const pct = Math.min(100, (done * 100) / total);
     els.progressBar.style.width = `${pct}%`;
-    els.progressLabel.textContent = `${fmtBytes(done)} / ${fmtBytes(total)} (${pct.toFixed(0)}%)`;
+    els.progressLabel.textContent = `${prefix}${fmtBytes(done)} / ${fmtBytes(total)} (${pct.toFixed(0)}%)`;
   } else {
     els.progressBar.style.width = "100%";
-    els.progressLabel.textContent = "Working…";
+    els.progressLabel.textContent = `${prefix}Working…`;
   }
 }).catch(() => {});
 
-// File-association / context-menu launch argument
-invoke("initial_path").then((p) => { if (p) selectPath(p); }).catch(() => {});
+// Paths from the initial launch (file association / context menu) and from
+// secondary launches forwarded by the single-instance plugin.
+async function initIncomingPaths() {
+  try {
+    await listen("tuck-paths", (event) => {
+      const paths = event.payload;
+      if (Array.isArray(paths) && paths.length) addPaths(paths);
+    });
+  } catch {}
+  try {
+    const paths = await invoke("frontend_ready");
+    if (Array.isArray(paths) && paths.length) addPaths(paths);
+  } catch {}
+}
+initIncomingPaths();
 
 refreshStartEnabled();

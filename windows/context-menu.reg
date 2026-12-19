@@ -9,6 +9,7 @@ Windows Registry Editor Version 5.00
 [HKEY_CLASSES_ROOT\*\shell\Tuck]
 @="Tuck"
 "Icon"="C:\\Program Files\\Tuck\\Tuck.exe"
+"MultiSelectModel"="Player"
 
 [HKEY_CLASSES_ROOT\*\shell\Tuck\command]
 @="\"C:\\Program Files\\Tuck\\Tuck.exe\" \"%1\""
@@ -16,6 +17,7 @@ Windows Registry Editor Version 5.00
 [HKEY_CLASSES_ROOT\Directory\shell\Tuck]
 @="Tuck"
 "Icon"="C:\\Program Files\\Tuck\\Tuck.exe"
+"MultiSelectModel"="Player"
 
 [HKEY_CLASSES_ROOT\Directory\shell\Tuck\command]
 @="\"C:\\Program Files\\Tuck\\Tuck.exe\" \"%1\""
@@ -30,6 +32,7 @@ Windows Registry Editor Version 5.00
 [HKEY_CLASSES_ROOT\.tuck\shell\TuckDecrypt]
 @="Decrypt with Tuck"
 "Icon"="C:\\Program Files\\Tuck\\Tuck.exe"
+"MultiSelectModel"="Player"
 
 [HKEY_CLASSES_ROOT\.tuck\shell\TuckDecrypt\command]
 @="\"C:\\Program Files\\Tuck\\Tuck.exe\" \"%1\""

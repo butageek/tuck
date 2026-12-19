@@ -1,9 +1,9 @@
 # Tuck
 
-Minimal Windows desktop file/folder encryption tool. Select (or drag) a file or
-folder, set a password, and Tuck writes a single `.tuck` file next to it.
-Select a `.tuck` file to restore the exact original. Originals are never
-deleted or modified. No tray, no daemon — closing the window exits.
+Minimal Windows desktop file/folder encryption tool. Select (or drag) one or
+more files/folders, set a password, and Tuck writes a single `.tuck` file next
+to each one. Select `.tuck` files to restore the exact originals. Originals are
+never deleted or modified. No tray, no daemon — closing the window exits.
 
 Tech: decoupled Rust core (`tuck-core`) + Tauri v2 GUI + NSIS installer.
 
@@ -146,8 +146,11 @@ The NSIS installer (per-user, `%LOCALAPPDATA%\Tuck`):
   - files (`*\shell\Tuck`) and folders (`Directory\shell\Tuck`): **Tuck**
   - folder background (`Directory\Background\shell\Tuck`): **Tuck**
   - `.tuck` files (ProgId resolved at install time): **Decrypt with Tuck**
-- CLI argument pre-fill: `Tuck.exe "<path>"` (also how association/context-menu
-  launches work; `.tuck` suffix auto-selects decrypt mode).
+- CLI argument pre-fill: `Tuck.exe "<path>" ["<path>" ...]` (also how
+  association/context-menu launches work; `.tuck` suffix auto-selects decrypt
+  mode). A single-instance lock forwards extra launches to the open window, so
+  selecting several files in Explorer adds them all to the same list. Dropping
+  more files/folders later appends them to the list too.
 - Uninstaller removes shortcuts, the association, and all context-menu keys.
 
 For a portable install without the installer, merge
@@ -162,6 +165,9 @@ and remove with [`windows/remove-context-menu.reg`](windows/remove-context-menu.
 3. Wrong password → error, and no output/temp files appear.
 4. Double-click a `.tuck` file → Tuck opens in decrypt mode, path pre-filled.
 5. Right-click a file and a folder → **Tuck** entry opens the window pre-filled.
+   Select several files and right-click **Tuck** → the existing window lists all
+   of them (only one Tuck process/window). Drag additional files/folders in →
+   they append to the list.
 6. Encrypt when `<name>.tuck` already exists → Create new / Overwrite /
    Cancel prompt appears; same for decrypt onto an existing original.
    A wrong decrypt password errors immediately, with no prompt.

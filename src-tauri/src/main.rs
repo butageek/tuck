@@ -1,8 +1,11 @@
 // Tuck desktop GUI. No tray, no daemon: closing the window exits the process.
 //
-// Startup path argument (file association / context menu / double-click):
-//   Tuck.exe "<path>"   -> pre-fills the selected target; mode auto-detected
-//                          in the frontend (.tuck suffix = decrypt).
+// Startup path arguments (file association / context menu / double-click):
+//   Tuck.exe "<path>" ["<path>" ...]
+//   -> pre-fills the selected target(s); mode auto-detected in the frontend
+//      (.tuck suffix = decrypt). A single-instance lock forwards arguments
+//      from additional launches (e.g. Explorer context-menu multi-selection)
+//      to the running window.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -11,14 +14,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tuck_core::{
     decrypt_path_with_policy, encrypt_path_with_policy, inspect_tuck, ConflictPolicy, KdfParams,
 };
 use zeroize::Zeroizing;
 
 struct AppState {
-    initial_path: Option<String>,
+    /// Paths not yet handed to the frontend (startup arguments and paths
+    /// forwarded while the webview is still loading).
+    pending_paths: Mutex<Vec<String>>,
+    frontend_ready: AtomicBool,
     cancel: Arc<AtomicBool>,
     running: Mutex<bool>,
 }
@@ -118,9 +124,57 @@ async fn inspect_tuck_cmd(path: String, password: String) -> Result<Preview, Str
     .map_err(|_| "operation failed unexpectedly".to_string())?
 }
 
+/// Drain paths received before the frontend registered its event listener.
+/// Called once after the frontend has wired up `listen("tuck-paths", ...)`.
 #[tauri::command]
-fn initial_path(state: State<'_, AppState>) -> Option<String> {
-    state.initial_path.clone()
+fn frontend_ready(state: State<'_, AppState>) -> Vec<String> {
+    let mut pending = state.pending_paths.lock().unwrap();
+    state.frontend_ready.store(true, Ordering::SeqCst);
+    std::mem::take(&mut *pending)
+}
+
+fn parse_paths<I>(args: I) -> Vec<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut paths = Vec::new();
+    for arg in args {
+        if arg.trim().is_empty() || arg.starts_with("--") {
+            continue;
+        }
+        if !paths.contains(&arg) {
+            paths.push(arg);
+        }
+    }
+    paths
+}
+
+/// Add paths from another Tuck launch to the running window. If the frontend
+/// is not ready yet they stay queued for `frontend_ready`; otherwise all
+/// queued paths are emitted as one `tuck-paths` event.
+fn queue_paths(app: &AppHandle, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let to_emit = {
+        let mut pending = state.pending_paths.lock().unwrap();
+        for path in paths {
+            if !pending.contains(&path) {
+                pending.push(path);
+            }
+        }
+        if state.frontend_ready.load(Ordering::SeqCst) {
+            std::mem::take(&mut *pending)
+        } else {
+            Vec::new()
+        }
+    };
+    if !to_emit.is_empty() {
+        let _ = app.emit("tuck-paths", to_emit);
+    }
 }
 
 #[tauri::command]
@@ -217,22 +271,38 @@ async fn decrypt_path_cmd(
 }
 
 fn main() {
-    // First non-flag argument (file association / context menu passes "%1").
-    let initial = std::env::args_os()
-        .skip(1)
-        .find(|a| !a.to_string_lossy().starts_with("--"))
-        .map(|a| PathBuf::from(a).display().to_string())
-        .filter(|s| !s.trim().is_empty());
+    // Non-flag arguments (file association / context menu pass quoted paths).
+    let initial_paths = parse_paths(
+        std::env::args_os()
+            .skip(1)
+            .map(|a| a.to_string_lossy().into_owned()),
+    );
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
-            initial_path: initial,
+            pending_paths: Mutex::new(initial_paths),
+            frontend_ready: AtomicBool::new(false),
             cancel: Arc::new(AtomicBool::new(false)),
             running: Mutex::new(false),
         })
+        // Single-instance plugin must be registered before other plugins.
+        // Secondary launches (e.g. Explorer launching one process per
+        // selected file) forward their path arguments to the first window.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            let paths = parse_paths(args.into_iter().skip(1));
+            if paths.is_empty() {
+                return;
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            queue_paths(app, paths);
+        }))
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            initial_path,
+            frontend_ready,
             preview_path,
             inspect_tuck_cmd,
             encrypt_path_cmd,
