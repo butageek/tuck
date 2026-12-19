@@ -21,3 +21,6 @@ serde_json = "1"
 tuck-core = { path = "../crates/tuck-core" }
 zeroize = { version = "1", features = ["alloc"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp"] }
+

@@ -22,7 +22,8 @@ context menus, and starts Tuck.
 
 **Upgrade: the same command.** It detects the existing install, closes a
 running Tuck, replaces the exe in place, and re-registers the shell
-integration.
+integration. Tuck also checks GitHub Releases for updates itself — see
+[In-app updates](#in-app-updates).
 
 **Uninstall:**
 
@@ -55,7 +56,7 @@ The NSIS installer from the releases page installs the same way.
 ```
 crates/tuck-core/   Encryption engine (no GUI deps). Library + integration tests.
 crates/tuck-cli/    Small CLI harness over the core (verification / smoke tests).
-src-tauri/          Tauri v2 app: commands in src/main.rs, config in tauri.conf.json.
+src-tauri/          Tauri v2 app: commands in src/main.rs, updater in src/update.rs, config in tauri.conf.json.
 src-tauri/windows/  NSIS installer hooks (context-menu registration/removal).
 tools/install.ps1   PowerShell 7 one-liner install/upgrade (mirrors the NSIS shell integration).
 tools/uninstall.ps1 Matching one-liner uninstaller.
@@ -135,6 +136,22 @@ tuck-cli encrypt <path> [--overwrite|--rename]
 tuck-cli decrypt <path.tuck> [--overwrite|--rename]
 ```
 
+## In-app updates
+
+On launch Tuck makes one best-effort `releases/latest` check against the
+GitHub API after a short delay (it never blocks startup and never installs
+anything without a click). The footer shows the running version, the updater
+status and a **Check for updates** / **Install update vX** action. When a
+newer release is available, a banner offers **Install update** or **Later**;
+after a failed install it shows why and lets you retry.
+
+Installing reuses the official [`tools/install.ps1`](tools/install.ps1) — the
+same checksum-verified upgrade path as the one-liner — which stops Tuck,
+replaces the exe, re-registers shell integration and relaunches the app. If
+the installer exits while Tuck is still running (download/checksum failure),
+the running version stays put and the transcript is in
+`%LOCALAPPDATA%\Tuck\update.log`.
+
 ## Windows integration (installer)
 
 The NSIS installer (per-user, `%LOCALAPPDATA%\Tuck`):
@@ -171,8 +188,12 @@ and remove with [`windows/remove-context-menu.reg`](windows/remove-context-menu.
 6. Encrypt when `<name>.tuck` already exists → Create new / Overwrite /
    Cancel prompt appears; same for decrypt onto an existing original.
    A wrong decrypt password errors immediately, with no prompt.
-7. Close the window → no `tuck` process remains in Task Manager.
-8. Uninstall via Settings → Start Menu entry, association, and context-menu
+7. Footer shows `Tuck vX.Y.Z` and updater status; **Check for updates** works.
+   With a newer release available, the banner offers Install update / Later;
+   installing closes Tuck, confirms the checksum, relaunches the new version,
+   and leaves a transcript in `%LOCALAPPDATA%\Tuck\update.log`.
+8. Close the window → no `tuck` process remains in Task Manager.
+9. Uninstall via Settings → Start Menu entry, association, and context-menu
    entries are gone.
 
 ## MVP exclusions (by design)

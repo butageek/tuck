@@ -214,7 +214,7 @@ function Remove-IfEmpty([string]$dir) {
 
 function Remove-InstallFiles([string]$dir) {
     Write-Step "Removing $dir"
-    foreach ($name in @('tuck.exe', 'tuck.exe.new', 'WebView2Loader.dll')) {
+    foreach ($name in @('tuck.exe', 'tuck.exe.new', 'WebView2Loader.dll', 'update.log')) {
         $path = Join-Path $dir $name
         if (Test-Path -LiteralPath $path) {
             try { Remove-Item -LiteralPath $path -Force } catch { Write-Warning "could not remove ${path}: $_" }

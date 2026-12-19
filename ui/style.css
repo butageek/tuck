@@ -88,3 +88,29 @@ button.small { padding: 4px 10px; font-size: 13px; }
 .modal-card { background: canvas; border-radius: 12px; padding: 20px; max-width: 520px; margin: 16px; }
 .modal-card p { white-space: pre-line; word-break: break-all; }
 .modal-card button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+.update-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 12px 14px; border-radius: 10px; border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+}
+.update-banner.is-error { border-color: rgba(185, 28, 28, 0.45); background: rgba(185, 28, 28, 0.08); }
+.update-banner.is-installing { border-color: var(--accent-border); background: var(--accent-soft); }
+.update-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.update-copy strong { font-size: 13.5px; }
+.update-copy span { font-size: 12px; color: #64748b; line-height: 1.35; }
+.update-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.update-actions button { padding: 5px 12px; font-size: 12.5px; }
+.update-actions button.primary { flex: none; }
+.app-footer {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  border-top: 1px solid rgba(148, 163, 184, 0.3); padding-top: 12px; margin-top: 4px;
+}
+.app-version { font-size: 12px; font-weight: 600; color: #64748b; }
+.update-status { flex: 1; min-width: 120px; font-size: 12px; color: #64748b; line-height: 1.35; }
+.update-status.is-error { color: #b91c1c; }
+.link-button {
+  border: 0; background: transparent; padding: 0; color: var(--accent); font-size: 12px;
+  text-decoration: underline; cursor: pointer;
+}
+.link-button:hover:not(:disabled) { color: var(--accent-dark); }

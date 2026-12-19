@@ -9,6 +9,8 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod update;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,6 +29,7 @@ struct AppState {
     frontend_ready: AtomicBool,
     cancel: Arc<AtomicBool>,
     running: Mutex<bool>,
+    updater: update::Updater,
 }
 
 #[derive(Clone, Serialize)]
@@ -177,6 +180,91 @@ fn queue_paths(app: &AppHandle, paths: Vec<String>) {
     }
 }
 
+fn emit_update(app: &AppHandle, view: update::UpdateView) {
+    let _ = app.emit("tuck-update", view);
+}
+
+/// Start one best-effort background check. The state moves to `Checking`
+/// immediately and the outcome arrives as a `tuck-update` event.
+fn start_update_check(app: AppHandle) {
+    let Some(view) = app
+        .try_state::<AppState>()
+        .and_then(|state| state.updater.claim_checking())
+    else {
+        return;
+    };
+    emit_update(&app, view);
+    tauri::async_runtime::spawn_blocking(move || {
+        let next = update::check();
+        let Some(view) = app
+            .try_state::<AppState>()
+            .map(|state| state.updater.set(next))
+        else {
+            return;
+        };
+        emit_update(&app, view);
+    });
+}
+
+#[tauri::command]
+fn update_state(state: State<'_, AppState>) -> update::UpdateView {
+    state.updater.current_view()
+}
+
+#[tauri::command]
+fn check_for_updates(app: AppHandle) {
+    start_update_check(app);
+}
+
+/// Start the official installer. It stops this process at its replace step,
+/// installs the latest release and relaunches Tuck. If it exits while Tuck is
+/// still alive it gave up before replacing anything and the UI says so.
+#[tauri::command]
+fn install_update(app: AppHandle) -> Result<(), String> {
+    let (version, view) = {
+        let state = app.state::<AppState>();
+        state.updater.claim_installing()?
+    };
+    emit_update(&app, view);
+    match update::spawn_installer(&version) {
+        Ok((log_path, mut child)) => {
+            tauri::async_runtime::spawn_blocking(move || {
+                let status = child.wait();
+                eprintln!(
+                    "tuck: update installer exited early ({status:?}) — see {}",
+                    log_path.display()
+                );
+                // Still alive: the installer never reached its replace step.
+                let Some(view) = app
+                    .try_state::<AppState>()
+                    .map(|state| state.updater.set(update::State::InstallFailed(version)))
+                else {
+                    return;
+                };
+                emit_update(&app, view);
+            });
+            Ok(())
+        }
+        Err(reason) => {
+            let log = update::update_log_path();
+            update::append_update_log(
+                &log,
+                &format!(
+                    "=== Tuck {}: update to v{} did not start — {reason} ===",
+                    update::CURRENT,
+                    version
+                ),
+            );
+            let view = app
+                .state::<AppState>()
+                .updater
+                .set(update::State::InstallFailed(version));
+            emit_update(&app, view);
+            Err(reason)
+        }
+    }
+}
+
 #[tauri::command]
 fn cancel_operation(state: State<'_, AppState>) {
     state.cancel.store(true, Ordering::Relaxed);
@@ -284,6 +372,19 @@ fn main() {
             frontend_ready: AtomicBool::new(false),
             cancel: Arc::new(AtomicBool::new(false)),
             running: Mutex::new(false),
+            updater: update::Updater::default(),
+        })
+        .setup(|app| {
+            if update::CHECK_UPDATES {
+                let handle = app.handle().clone();
+                let _ = std::thread::Builder::new()
+                    .name("tuck-update-check".into())
+                    .spawn(move || {
+                        std::thread::sleep(update::STARTUP_DELAY);
+                        start_update_check(handle);
+                    });
+            }
+            Ok(())
         })
         // Single-instance plugin must be registered before other plugins.
         // Secondary launches (e.g. Explorer launching one process per
@@ -307,7 +408,10 @@ fn main() {
             inspect_tuck_cmd,
             encrypt_path_cmd,
             decrypt_path_cmd,
-            cancel_operation
+            cancel_operation,
+            update_state,
+            check_for_updates,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tuck");

@@ -13,6 +13,9 @@ const els = {
   startBtn: $("start-btn"), cancelBtn: $("cancel-btn"), status: $("status"), error: $("error"),
   clearBtn: $("clear-selection"), browseFile: $("browse-file"), browseFolder: $("browse-folder"),
   modal: $("overwrite-modal"), modalText: $("overwrite-text"),
+  updateBanner: $("update-banner"), updateTitle: $("update-title"), updateDetail: $("update-detail"),
+  updateInstall: $("update-install"), updateDismiss: $("update-dismiss"),
+  appVersion: $("app-version"), updateStatus: $("update-status"), updateAction: $("update-action"),
 };
 
 let selectedPaths = [];
@@ -22,6 +25,8 @@ let previewSeq = 0;
 let running = false;
 let deferredPaths = [];
 let progressPrefix = "";
+let updateView = null;
+let dismissedUpdateKey = null;
 
 function setError(msg) {
   els.error.textContent = msg || "";
@@ -332,6 +337,119 @@ async function start() {
   }
 }
 
+// --- updater UI ---
+function updateBannerKey(view) {
+  if (!view) return null;
+  if (view.state === "available" || view.state === "install_failed") {
+    return `${view.state}:${view.version || ""}`;
+  }
+  return null;
+}
+
+function renderUpdate() {
+  const view = updateView;
+  if (!view) {
+    els.appVersion.textContent = "Tuck";
+    els.updateStatus.textContent = "";
+    els.updateStatus.classList.remove("is-error");
+    els.updateAction.textContent = "Check for updates";
+    els.updateAction.disabled = false;
+    els.updateBanner.classList.add("hidden");
+    return;
+  }
+  els.appVersion.textContent = `Tuck v${view.current}`;
+  els.updateStatus.textContent = view.status || "";
+  els.updateStatus.classList.toggle("is-error", view.state === "install_failed");
+  if (view.install) {
+    els.updateAction.textContent = view.install.label;
+    els.updateAction.disabled = !view.install.enabled;
+  } else {
+    els.updateAction.textContent = view.state === "checking" ? "Checking…" : "Check for updates";
+    els.updateAction.disabled = view.state === "checking";
+  }
+
+  const key = updateBannerKey(view);
+  const dismissed = key !== null && key === dismissedUpdateKey;
+  let banner = null;
+  if (view.state === "available" && !dismissed) {
+    banner = {
+      tone: "",
+      title: `Tuck v${view.version} is available`,
+      detail: `You are running v${view.current}. The update installs in place and restarts Tuck.`,
+      installLabel: view.install ? view.install.label : `Install update v${view.version}`,
+      installEnabled: Boolean(view.install && view.install.enabled),
+      installVisible: true,
+      dismissLabel: "Later",
+      dismissVisible: true,
+    };
+  } else if (view.state === "installing") {
+    banner = {
+      tone: "is-installing",
+      title: `Installing Tuck v${view.version}…`,
+      detail: "Tuck closes, replaces itself, and reopens when the installer finishes.",
+      installVisible: false,
+      dismissVisible: false,
+    };
+  } else if (view.state === "install_failed" && !dismissed) {
+    banner = {
+      tone: "is-error",
+      title: `Update to v${view.version} did not complete`,
+      detail: `Tuck is still running v${view.current}. See update.log in %LOCALAPPDATA%\\Tuck for details.`,
+      installLabel: "Try again",
+      installEnabled: true,
+      installVisible: true,
+      dismissLabel: "Dismiss",
+      dismissVisible: true,
+    };
+  }
+  els.updateBanner.classList.toggle("hidden", !banner);
+  els.updateBanner.classList.toggle("is-error", Boolean(banner && banner.tone === "is-error"));
+  els.updateBanner.classList.toggle("is-installing", Boolean(banner && banner.tone === "is-installing"));
+  if (banner) {
+    els.updateTitle.textContent = banner.title;
+    els.updateDetail.textContent = banner.detail;
+    els.updateInstall.classList.toggle("hidden", !banner.installVisible);
+    if (banner.installVisible) {
+      els.updateInstall.textContent = banner.installLabel;
+      els.updateInstall.disabled = !banner.installEnabled;
+    }
+    els.updateDismiss.classList.toggle("hidden", !banner.dismissVisible);
+    if (banner.dismissVisible) els.updateDismiss.textContent = banner.dismissLabel;
+  }
+}
+
+async function checkForUpdates() {
+  try {
+    await invoke("check_for_updates");
+  } catch (e) {
+    els.updateStatus.textContent = String(e);
+    els.updateStatus.classList.add("is-error");
+  }
+}
+
+async function installUpdate() {
+  if (!updateView || !updateView.install || !updateView.install.enabled) return;
+  try {
+    await invoke("install_update");
+  } catch (e) {
+    els.updateStatus.textContent = String(e);
+    els.updateStatus.classList.add("is-error");
+  }
+}
+
+els.updateAction.addEventListener("click", () => {
+  if (updateView && updateView.install && updateView.install.enabled) installUpdate();
+  else checkForUpdates();
+});
+els.updateInstall.addEventListener("click", installUpdate);
+els.updateDismiss.addEventListener("click", () => {
+  const key = updateBannerKey(updateView);
+  if (key) {
+    dismissedUpdateKey = key;
+    renderUpdate();
+  }
+});
+
 // --- wiring ---
 els.browseFile.addEventListener("click", async () => {
   if (running) return;
@@ -400,6 +518,20 @@ getCurrentWebview().onDragDropEvent((event) => {
   }
 }).catch(() => {});
 
+// Update state: startup check, manual checks and install progress.
+async function initUpdateState() {
+  try {
+    await listen("tuck-update", (event) => {
+      updateView = event.payload;
+      renderUpdate();
+    });
+  } catch {}
+  try {
+    updateView = await invoke("update_state");
+    renderUpdate();
+  } catch {}
+}
+
 // Progress events from the Rust core
 listen("tuck-progress", (event) => {
   const { done, total } = event.payload;
@@ -429,5 +561,7 @@ async function initIncomingPaths() {
   } catch {}
 }
 initIncomingPaths();
+initUpdateState();
+renderUpdate();
 
 refreshStartEnabled();

@@ -37,6 +37,17 @@
         <span id="mode-badge" class="badge hidden"></span>
       </header>
 
+      <section id="update-banner" class="update-banner hidden" role="status" aria-live="polite">
+        <div class="update-copy">
+          <strong id="update-title"></strong>
+          <span id="update-detail"></span>
+        </div>
+        <div class="update-actions">
+          <button id="update-install" type="button" class="primary">Install update</button>
+          <button id="update-dismiss" type="button">Later</button>
+        </div>
+      </section>
+
       <section id="drop-zone" tabindex="0">
         <p id="drop-hint">Drop files or folders here</p>
         <ul id="selected-list" class="selected-list hidden"></ul>
@@ -92,6 +103,12 @@
       <p id="status" class="status"></p>
       <p id="error" class="error hidden"></p>
       <p class="note">Original files are never deleted. Output is written next to the source.</p>
+
+      <footer class="app-footer">
+        <span id="app-version" class="app-version">Tuck</span>
+        <span id="update-status" class="update-status"></span>
+        <button id="update-action" type="button" class="link-button">Check for updates</button>
+      </footer>
     </main>
 
     <div id="overwrite-modal" class="modal hidden">
