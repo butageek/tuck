@@ -3789,7 +3789,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tuck-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "tuck-core",
  "zeroize",
@@ -3797,7 +3797,7 @@ dependencies = [
 
 [[package]]
 name = "tuck-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -3807,7 +3807,7 @@ dependencies = [
 
 [[package]]
 name = "tuck-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
