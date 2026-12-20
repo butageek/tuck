@@ -2,7 +2,7 @@
 //!
 //! Format (`.tuck`):
 //! ```text
-//! Header (37 bytes, plaintext but bound into every chunk's AAD):
+//! Header (53 bytes, plaintext but bound into every chunk's AAD):
 //!   magic "TUCK" | version u8=1 | kind u8 (1=file, 2=folder) | reserved u16
 //!   | m_cost u32le | t_cost u32le | p_cost u32le | salt_len u8=16 | salt[16]
 //!   | nonce_prefix[16]
@@ -232,6 +232,9 @@ pub enum Error {
     Truncated(String),
     /// Target already exists and `overwrite` was false.
     TargetExists(PathBuf),
+    /// Source changed size while it was being read (recorded size no longer
+    /// matches what was read); the operation aborts unpublished.
+    SourceChanged(PathBuf),
     Cancelled,
     EmptyPassword,
     SourceNotFound(PathBuf),
@@ -247,6 +250,9 @@ impl fmt::Display for Error {
             Error::AuthFailed => write!(f, "wrong password or corrupted .tuck file"),
             Error::Truncated(m) => write!(f, "truncated .tuck file: {m}"),
             Error::TargetExists(p) => write!(f, "target already exists: {}", p.display()),
+            Error::SourceChanged(p) => {
+                write!(f, "source changed while reading: {}", p.display())
+            }
             Error::Cancelled => write!(f, "operation cancelled"),
             Error::EmptyPassword => write!(f, "password must not be empty"),
             Error::SourceNotFound(p) => write!(f, "source not found: {}", p.display()),
@@ -693,6 +699,9 @@ impl<R: Read> PlainReader<R> {
 }
 
 fn validate_single_name(name: &str) -> Result<()> {
+    if name.len() > MAX_NAME_LEN as usize {
+        return Err(Error::InvalidPath(format!("name too long: {name:?}")));
+    }
     if name.is_empty() || name == "." || name == ".." {
         return Err(Error::InvalidPath(format!("unsafe name {name:?}")));
     }
@@ -782,6 +791,24 @@ impl TempGuard {
     }
 }
 
+fn unused_sibling_path(dir: &Path, base: &str, tag: &str) -> Result<PathBuf> {
+    for _ in 0..16 {
+        let rnd = random_bytes::<4>()?;
+        let candidate = dir.join(format!(
+            ".{base}.tuck-{tag}-{}-{:08x}",
+            std::process::id(),
+            u32::from_le_bytes(rnd)
+        ));
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    Err(Error::Io(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "cannot allocate sibling path",
+    )))
+}
+
 impl Drop for TempGuard {
     fn drop(&mut self) {
         if self.armed {
@@ -836,6 +863,15 @@ fn collect_folder(source: &Path) -> Result<Vec<WalkEntry>> {
             } else {
                 format!("{rel_prefix}/{name}")
             };
+            if rel.len() > MAX_PATH_LEN as usize {
+                return Err(Error::InvalidPath(format!(
+                    "entry path too long: {}",
+                    path.display()
+                )));
+            }
+            if out.len() as u64 >= MAX_ENTRIES {
+                return Err(Error::InvalidFormat("too many entries".into()));
+            }
             if md.is_dir() {
                 out.push(WalkEntry {
                     rel: rel.clone(),
@@ -874,18 +910,30 @@ fn copy_source_to_chunks(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<()> {
     let mut f = File::open(path)?;
+    if f.metadata().map(|m| m.len()).unwrap_or(size) != size {
+        return Err(Error::SourceChanged(path.to_path_buf()));
+    }
     let mut remaining = size;
     let mut buf = [0u8; 8192];
     loop {
         check_cancel(cancel)?;
-        let n = f.read(&mut buf)?;
-        if n == 0 {
+        if remaining == 0 {
+            // Recorded size consumed: any extra byte means the source grew
+            // past the size written into the archive header.
+            let mut extra = [0u8; 1];
+            if f.read(&mut extra)? > 0 {
+                return Err(Error::SourceChanged(path.to_path_buf()));
+            }
             break;
+        }
+        let want = (remaining as usize).min(buf.len());
+        let n = f.read(&mut buf[..want])?;
+        if n == 0 {
+            return Err(Error::SourceChanged(path.to_path_buf()));
         }
         writer.write_plain(&buf[..n])?;
         *done += n as u64;
-        remaining = remaining.saturating_sub(n as u64);
-        let _ = remaining;
+        remaining -= n as u64;
         progress(Progress { done: *done, total });
     }
     Ok(())
@@ -1029,7 +1077,7 @@ pub fn encrypt_path_with_policy<F: FnMut(Progress)>(
     result?; // TempGuard cleans up on drop on error.
     progress(Progress { done: total, total });
 
-    let final_target = finish_replace(&mut temp, &target, policy, false)?;
+    let final_target = finish_replace(&mut temp, &target, policy, false, cancel)?;
     Ok(final_target)
 }
 
@@ -1163,7 +1211,7 @@ fn inspect_and_decrypt<F: FnMut(Progress)>(
                 Ok(())
             })();
             result?;
-            let final_target = finish_replace(&mut temp, &target, policy, false)?;
+            let final_target = finish_replace(&mut temp, &target, policy, false, cancel)?;
             progress(Progress { done: total, total });
             Ok(final_target)
         }
@@ -1226,11 +1274,103 @@ fn inspect_and_decrypt<F: FnMut(Progress)>(
                 Ok(())
             })();
             result?;
-            let final_target = finish_replace(&mut temp, &target, policy, true)?;
+            let final_target = finish_replace(&mut temp, &target, policy, true, cancel)?;
             progress(Progress { done: total, total });
             Ok(final_target)
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExistingKind {
+    File,
+    Dir,
+    Other, // symlink or non-file/non-dir: never replaced
+}
+
+fn existing_kind(path: &Path) -> Option<ExistingKind> {
+    let md = path.symlink_metadata().ok()?;
+    Some(if md.file_type().is_symlink() {
+        ExistingKind::Other
+    } else if md.is_dir() {
+        ExistingKind::Dir
+    } else if md.is_file() {
+        ExistingKind::File
+    } else {
+        ExistingKind::Other
+    })
+}
+
+fn sibling_base(target: &Path) -> String {
+    target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "output".to_string())
+}
+
+fn sibling_parent(target: &Path) -> PathBuf {
+    target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Publish a folder temp over an existing folder: move the original aside,
+/// publish, then delete the backup. Successful publication is the commit
+/// point: failures before it roll the original back, but once backup
+/// deletion has started a failure never discards the new output or
+/// restores the (possibly partially deleted) backup -- it reports that
+/// the replacement completed and where the remnants remain.
+fn publish_folder_overwrite(
+    temp: &mut TempGuard,
+    target: &Path,
+    cancel: &AtomicBool,
+) -> Result<PathBuf> {
+    let parent = sibling_parent(target);
+    let base = sibling_base(target);
+    let backup = unused_sibling_path(&parent, &base, "tmpbackup")?;
+    // Fails cleanly (original untouched) e.g. when a file inside is locked.
+    fs::rename(target, &backup)?;
+    let rollback = |target: &Path, backup: &Path| -> Result<()> {
+        fs::rename(backup, target)?;
+        Ok(())
+    };
+    if let Err(e) = check_cancel(cancel) {
+        match rollback(target, &backup) {
+            Ok(()) => return Err(e),
+            Err(rb) => {
+                return Err(Error::Io(io::Error::other(format!(
+                    "cancelled; original preserved at {} (rollback failed: {rb})",
+                    backup.display()
+                ))))
+            }
+        }
+    }
+    match fs::rename(&temp.path, target) {
+        Ok(()) => temp.disarm(),
+        Err(e) => {
+            return match rollback(target, &backup) {
+                Ok(()) => Err(e.into()),
+                Err(rb) => Err(Error::Io(io::Error::other(format!(
+                    "publish failed ({e}); original preserved at {} (rollback failed: {rb})",
+                    backup.display()
+                )))),
+            };
+        }
+    }
+    // Commit point passed: the new folder is published. If retiring the
+    // backup fails (possibly part-way), keep the new output and report
+    // where the remnants are; rolling back now could only restore a
+    // partially deleted original and discard the completed replacement.
+    if let Err(e) = fs::remove_dir_all(&backup) {
+        return Err(Error::Io(io::Error::other(format!(
+            "replacement completed at {}; could not remove backup of the replaced folder, remnants remain at {}: {e}",
+            target.display(),
+            backup.display()
+        ))));
+    }
+    Ok(target.to_path_buf())
 }
 
 fn finish_replace(
@@ -1238,25 +1378,122 @@ fn finish_replace(
     target: &Path,
     policy: ConflictPolicy,
     is_dir: bool,
+    cancel: &AtomicBool,
 ) -> Result<PathBuf> {
-    // Re-resolve at rename time: guards races between the early check and
-    // the (potentially long) write. Rename picks a fresh free sibling.
-    let final_target = resolve_conflict_target_kind(target, policy, is_dir)?;
-    if path_exists(&final_target) {
-        debug_assert_eq!(policy, ConflictPolicy::Overwrite);
-        let is_symlink = final_target
-            .symlink_metadata()
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false);
-        if final_target.is_dir() && !is_symlink {
-            fs::remove_dir_all(&final_target)?;
-        } else {
-            fs::remove_file(&final_target)?;
+    check_cancel(cancel)?;
+    // Re-resolve at publish time (per attempt): guards races between the
+    // early check and the (potentially long) write.
+    for _ in 0..64 {
+        check_cancel(cancel)?;
+        let final_target = resolve_conflict_target_kind(target, policy, is_dir)?;
+        match policy {
+            ConflictPolicy::Overwrite => {
+                if let Some(existing) = existing_kind(&final_target) {
+                    let same_type = matches!(
+                        (is_dir, existing),
+                        (false, ExistingKind::File) | (true, ExistingKind::Dir)
+                    );
+                    if !same_type {
+                        // Never delete a directory (or file) to replace it
+                        // with the other kind.
+                        return Err(Error::TargetExists(final_target));
+                    }
+                    if is_dir {
+                        return publish_folder_overwrite(temp, &final_target, cancel);
+                    }
+                }
+                check_cancel(cancel)?;
+                // Atomic same-volume replace (POSIX rename; Windows
+                // MoveFileEx replace-existing). Fails without touching the
+                // original when it is locked.
+                fs::rename(&temp.path, &final_target)?;
+                temp.disarm();
+                return Ok(final_target);
+            }
+            ConflictPolicy::Fail | ConflictPolicy::Rename => {
+                if path_exists(&final_target) {
+                    if policy == ConflictPolicy::Fail {
+                        return Err(Error::TargetExists(final_target));
+                    }
+                    continue;
+                }
+                check_cancel(cancel)?;
+                if is_dir {
+                    // Reserve the name with an empty dir we own, then rename
+                    // onto it: a target appearing concurrently is not
+                    // clobbered (create_dir loses that race atomically).
+                    match fs::create_dir(&final_target) {
+                        Ok(()) => {}
+                        Err(e) => {
+                            if path_exists(&final_target) {
+                                if policy == ConflictPolicy::Fail {
+                                    return Err(Error::TargetExists(final_target));
+                                }
+                                continue;
+                            }
+                            return Err(e.into());
+                        }
+                    }
+                    if let Err(e) = check_cancel(cancel) {
+                        let _ = fs::remove_dir(&final_target);
+                        return Err(e);
+                    }
+                    match fs::rename(&temp.path, &final_target) {
+                        Ok(()) => {
+                            temp.disarm();
+                            return Ok(final_target);
+                        }
+                        Err(e) => {
+                            let _ = fs::remove_dir(&final_target);
+                            return Err(e.into());
+                        }
+                    }
+                }
+                // Hard-link publishes atomically without replacing: link()
+                // fails if the target appeared after the check above.
+                match fs::hard_link(&temp.path, &final_target) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&temp.path);
+                        temp.disarm();
+                        return Ok(final_target);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        if policy == ConflictPolicy::Fail {
+                            return Err(Error::TargetExists(final_target));
+                        }
+                        continue;
+                    }
+                    Err(_) => {
+                        // Filesystem without hard links etc: fall back to
+                        // rename, still guarded by the existence re-check.
+                        if path_exists(&final_target) {
+                            if policy == ConflictPolicy::Fail {
+                                return Err(Error::TargetExists(final_target));
+                            }
+                            continue;
+                        }
+                        check_cancel(cancel)?;
+                        match fs::rename(&temp.path, &final_target) {
+                            Ok(()) => {
+                                temp.disarm();
+                                return Ok(final_target);
+                            }
+                            Err(e) => {
+                                if path_exists(&final_target) {
+                                    if policy == ConflictPolicy::Fail {
+                                        return Err(Error::TargetExists(final_target));
+                                    }
+                                    continue;
+                                }
+                                return Err(e.into());
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
-    fs::rename(&temp.path, &final_target)?;
-    temp.disarm();
-    Ok(final_target)
+    Err(Error::TargetExists(target.to_path_buf()))
 }
 
 /// Convenience: does `path` look like a Tuck file by extension?

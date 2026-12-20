@@ -214,15 +214,15 @@ function Remove-IfEmpty([string]$dir) {
 
 function Remove-InstallFiles([string]$dir) {
     Write-Step "Removing $dir"
+    # Only files Tuck's installers put there (install.ps1 copies tuck.exe +
+    # WebView2Loader.dll; update.log is written next to the exe). A custom
+    # -InstallDir may be shared with other apps, so never wildcard-delete
+    # (e.g. every '*.dll') from it.
     foreach ($name in @('tuck.exe', 'tuck.exe.new', 'WebView2Loader.dll', 'update.log')) {
         $path = Join-Path $dir $name
         if (Test-Path -LiteralPath $path) {
             try { Remove-Item -LiteralPath $path -Force } catch { Write-Warning "could not remove ${path}: $_" }
         }
-    }
-    # Any other DLL the installer copied along (future-proofing).
-    Get-ChildItem -LiteralPath $dir -Filter '*.dll' -File -ErrorAction SilentlyContinue | ForEach-Object {
-        try { Remove-Item -LiteralPath $_.FullName -Force } catch { Write-Warning "could not remove $($_.FullName): $_" }
     }
     Remove-IfEmpty $dir
 }

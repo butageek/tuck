@@ -74,6 +74,10 @@ impl Updater {
         self.state.lock().unwrap().clone()
     }
 
+    pub fn is_installing(&self) -> bool {
+        matches!(*self.state.lock().unwrap(), State::Installing(_))
+    }
+
     pub fn current_view(&self) -> UpdateView {
         view(&self.state.lock().unwrap())
     }

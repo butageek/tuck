@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, Window, WindowEvent};
 use tuck_core::{
     decrypt_path_with_policy, encrypt_path_with_policy, inspect_tuck, ConflictPolicy, KdfParams,
 };
@@ -28,7 +28,14 @@ struct AppState {
     pending_paths: Mutex<Vec<String>>,
     frontend_ready: AtomicBool,
     cancel: Arc<AtomicBool>,
-    running: Mutex<bool>,
+    /// Mutual-exclusion slot: true while a file operation OR an update
+    /// install is in flight (the installer stops this process, so the
+    /// two must never overlap in either order).
+    running: Arc<Mutex<bool>>,
+    /// Window close has begun. Only ever set while holding the `running`
+    /// lock, and checked by both reservations under that same lock, so no
+    /// new operation or install can start between a held close and exit.
+    closing: Arc<AtomicBool>,
     updater: update::Updater,
 }
 
@@ -219,11 +226,13 @@ fn check_for_updates(app: AppHandle) {
 /// Start the official installer. It stops this process at its replace step,
 /// installs the latest release and relaunches Tuck. If it exits while Tuck is
 /// still alive it gave up before replacing anything and the UI says so.
+/// Refused while a file operation runs: the installer force-stops Tuck,
+/// which would kill the operation mid-write.
 #[tauri::command]
 fn install_update(app: AppHandle) -> Result<(), String> {
     let (version, view) = {
         let state = app.state::<AppState>();
-        state.updater.claim_installing()?
+        reserve_install(&state)?
     };
     emit_update(&app, view);
     match update::spawn_installer(&version) {
@@ -235,13 +244,12 @@ fn install_update(app: AppHandle) -> Result<(), String> {
                     log_path.display()
                 );
                 // Still alive: the installer never reached its replace step.
-                let Some(view) = app
-                    .try_state::<AppState>()
-                    .map(|state| state.updater.set(update::State::InstallFailed(version)))
-                else {
+                let Some(state) = app.try_state::<AppState>() else {
                     return;
                 };
+                let view = state.updater.set(update::State::InstallFailed(version));
                 emit_update(&app, view);
+                finish_operation(&app, &state);
             });
             Ok(())
         }
@@ -255,11 +263,10 @@ fn install_update(app: AppHandle) -> Result<(), String> {
                     version
                 ),
             );
-            let view = app
-                .state::<AppState>()
-                .updater
-                .set(update::State::InstallFailed(version));
+            let state = app.state::<AppState>();
+            let view = state.updater.set(update::State::InstallFailed(version));
             emit_update(&app, view);
+            finish_operation(&app, &state);
             Err(reason)
         }
     }
@@ -270,15 +277,90 @@ fn cancel_operation(state: State<'_, AppState>) {
     state.cancel.store(true, Ordering::Relaxed);
 }
 
-fn begin_operation(state: &AppState) -> Result<(), String> {
-    // Reset cancel so a previous Cancel does not poison this operation.
-    state.cancel.store(false, Ordering::Relaxed);
+/// Release the slot; returns the closing flag snapshotted under the lock.
+fn release_operation(state: &AppState) -> bool {
     let mut running = state.running.lock().unwrap();
+    *running = false;
+    state.closing.load(Ordering::SeqCst)
+}
+
+/// Release the slot and, if the window close was held for this operation,
+/// exit now. Triggering exit here (rather than a polling waiter) leaves no
+/// window in which a new operation could start before the process dies:
+/// reservations check `closing` under the same lock.
+fn finish_operation(app: &AppHandle, state: &AppState) {
+    if release_operation(state) {
+        app.exit(0);
+    }
+}
+
+/// Take the mutual-exclusion slot for a file operation. The updater check
+/// happens under the same lock `reserve_install` uses, so an operation and
+/// an install cannot slip past each other in either order. The cancel flag
+/// is reset under the lock so a close-request racing the start cannot be
+/// cleared after the operation begins.
+fn reserve_operation(state: &AppState) -> Result<(), String> {
+    let mut running = state.running.lock().unwrap();
+    if state.closing.load(Ordering::SeqCst) {
+        return Err("Tuck is closing".into());
+    }
     if *running {
         return Err("an operation is already running".into());
     }
+    if state.updater.is_installing() {
+        return Err("an update is being installed".into());
+    }
     *running = true;
+    state.cancel.store(false, Ordering::Relaxed);
     Ok(())
+}
+
+/// Take the slot for an update install (and claim `Installing`) atomically
+/// under the same lock `reserve_operation` uses.
+fn reserve_install(state: &AppState) -> Result<(String, update::UpdateView), String> {
+    let mut running = state.running.lock().unwrap();
+    if state.closing.load(Ordering::SeqCst) {
+        return Err("Tuck is closing".into());
+    }
+    if *running {
+        return Err("an operation is already running".into());
+    }
+    let claimed = state.updater.claim_installing()?;
+    *running = true;
+    Ok(claimed)
+}
+
+fn begin_operation(state: &AppState) -> Result<(), String> {
+    reserve_operation(state)
+}
+
+/// Mark closing under the reservation lock, so no new operation or install
+/// can start from this moment until exit. If a file operation is running
+/// (not merely an install reservation), also signal cancellation -- the
+/// worker removes its temp files via the core's guards -- and return true
+/// so the caller prevents the close; the operation's completion path then
+/// exits the process. An install reservation holds no worker output and
+/// the installer itself closes Tuck, so that close proceeds normally.
+fn begin_close_cancel(state: &AppState) -> bool {
+    let running = {
+        let guard = state.running.lock().unwrap();
+        state.closing.store(true, Ordering::SeqCst);
+        *guard
+    };
+    if !running || state.updater.is_installing() {
+        return false;
+    }
+    state.cancel.store(true, Ordering::Relaxed);
+    true
+}
+
+/// Graceful window close: hold the close only while a file operation runs;
+/// its completion triggers exit (see `finish_operation`).
+fn request_graceful_close(window: &Window) -> bool {
+    let Some(state) = window.app_handle().try_state::<AppState>() else {
+        return false;
+    };
+    begin_close_cancel(&state)
 }
 
 #[tauri::command]
@@ -295,6 +377,7 @@ async fn encrypt_path_cmd(
     let password = Zeroizing::new(password);
     let src = PathBuf::from(&path);
     let cancel_flag = state.cancel.clone();
+    let emit_app = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let flag = cancel_flag;
         encrypt_path_with_policy(
@@ -304,7 +387,7 @@ async fn encrypt_path_cmd(
             KdfParams::default(),
             &flag,
             |p| {
-                let _ = app.emit(
+                let _ = emit_app.emit(
                     "tuck-progress",
                     ProgressPayload {
                         done: p.done,
@@ -315,7 +398,7 @@ async fn encrypt_path_cmd(
         )
     })
     .await;
-    *state.running.lock().unwrap() = false;
+    finish_operation(&app, &state);
     match result {
         Ok(Ok(out)) => Ok(out.display().to_string()),
         Ok(Err(e)) => Err(err_string(e)),
@@ -337,10 +420,11 @@ async fn decrypt_path_cmd(
     let password = Zeroizing::new(password);
     let src = PathBuf::from(&path);
     let cancel_flag = state.cancel.clone();
+    let emit_app = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let flag = cancel_flag;
         decrypt_path_with_policy(&src, password.as_bytes(), policy, &flag, |p| {
-            let _ = app.emit(
+            let _ = emit_app.emit(
                 "tuck-progress",
                 ProgressPayload {
                     done: p.done,
@@ -350,7 +434,7 @@ async fn decrypt_path_cmd(
         })
     })
     .await;
-    *state.running.lock().unwrap() = false;
+    finish_operation(&app, &state);
     match result {
         Ok(Ok(out)) => Ok(out.display().to_string()),
         Ok(Err(e)) => Err(err_string(e)),
@@ -371,8 +455,19 @@ fn main() {
             pending_paths: Mutex::new(initial_paths),
             frontend_ready: AtomicBool::new(false),
             cancel: Arc::new(AtomicBool::new(false)),
-            running: Mutex::new(false),
+            running: Arc::new(Mutex::new(false)),
+            closing: Arc::new(AtomicBool::new(false)),
             updater: update::Updater::default(),
+        })
+        // Closing mid-operation must not simply kill the process (that
+        // strands the worker's plaintext temp file): cancel, let the
+        // worker clean up, then close.
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if request_graceful_close(window) {
+                    api.prevent_close();
+                }
+            }
         })
         .setup(|app| {
             if update::CHECK_UPDATES {
@@ -415,4 +510,91 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tuck");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state() -> AppState {
+        AppState {
+            pending_paths: Mutex::new(Vec::new()),
+            frontend_ready: AtomicBool::new(false),
+            cancel: Arc::new(AtomicBool::new(false)),
+            running: Arc::new(Mutex::new(false)),
+            closing: Arc::new(AtomicBool::new(false)),
+            updater: update::Updater::default(),
+        }
+    }
+
+    #[test]
+    fn operation_and_install_reservations_exclude_each_other_both_ways() {
+        let state = test_state();
+        state.updater.set(update::State::Available("0.2.0".into()));
+        // Operation first: install is refused.
+        reserve_operation(&state).unwrap();
+        assert!(reserve_install(&state)
+            .unwrap_err()
+            .contains("already running"));
+        release_operation(&state);
+        // Install first: operation is refused, even after the slot is
+        // released, while the updater still says Installing.
+        let (version, _) = reserve_install(&state).unwrap();
+        assert_eq!(version, "0.2.0");
+        assert!(reserve_operation(&state).is_err());
+        release_operation(&state);
+        assert!(
+            reserve_operation(&state).is_err(),
+            "Installing must still block ops"
+        );
+        // Installer gave up early: operations are allowed again.
+        state
+            .updater
+            .set(update::State::InstallFailed("0.2.0".into()));
+        reserve_operation(&state).unwrap();
+        release_operation(&state);
+    }
+
+    #[test]
+    fn close_request_cancels_only_while_running() {
+        // Idle: close proceeds, no cancel signalled, but closing is marked
+        // so nothing new can start before the process exits.
+        let state = test_state();
+        assert!(!begin_close_cancel(&state), "idle: close proceeds normally");
+        assert!(!state.cancel.load(Ordering::Relaxed));
+        assert!(state.closing.load(Ordering::SeqCst));
+        assert!(reserve_operation(&state).is_err());
+        // File operation running: close held and cancellation signalled.
+        let state = test_state();
+        reserve_operation(&state).unwrap();
+        assert!(!release_operation(&state), "not closing yet");
+        let state = test_state();
+        reserve_operation(&state).unwrap();
+        assert!(begin_close_cancel(&state), "running: close must be held");
+        assert!(state.cancel.load(Ordering::Relaxed));
+        assert!(release_operation(&state), "completion must trigger exit");
+        // Slot held by an install: the installer's own close proceeds.
+        let state = test_state();
+        state.updater.set(update::State::Available("0.2.0".into()));
+        reserve_install(&state).unwrap();
+        assert!(!begin_close_cancel(&state));
+        assert!(release_operation(&state));
+    }
+
+    #[test]
+    fn closing_refuses_new_operation_and_install() {
+        let state = test_state();
+        state.updater.set(update::State::Available("0.2.0".into()));
+        reserve_operation(&state).unwrap();
+        assert!(begin_close_cancel(&state), "close held while running");
+        release_operation(&state);
+        assert!(
+            reserve_operation(&state).is_err(),
+            "new batch item started after close began"
+        );
+        assert!(
+            reserve_install(&state).is_err(),
+            "install started after close began"
+        );
+    }
 }

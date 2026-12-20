@@ -23,6 +23,38 @@ fn run(args: &[&str]) -> (bool, String, String) {
 }
 
 #[test]
+fn cli_password_value_is_not_scanned_as_overwrite_flag() {
+    let dir = tmpdir("password-consumes-flag");
+    let src = dir.join("a.txt");
+    fs::write(&src, b"v1").unwrap();
+    let (ok, _, err) = run(&["encrypt", src.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let enc = dir.join("a.txt.tuck");
+    let before = fs::read(&enc).unwrap();
+    // `--overwrite` here is the VALUE of --password, consumed exactly once:
+    // it must not also act as the overwrite flag, so Fail applies.
+    let (ok, _, err) = run(&[
+        "encrypt",
+        src.to_str().unwrap(),
+        "--password",
+        "--overwrite",
+    ]);
+    assert!(!ok, "value token acted as --overwrite flag");
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(fs::read(&enc).unwrap(), before, "existing .tuck clobbered");
+    // An explicit --overwrite flag after the value still works.
+    let (ok, _, err) = run(&[
+        "encrypt",
+        src.to_str().unwrap(),
+        "--password",
+        "--overwrite",
+        "--overwrite",
+    ]);
+    assert!(ok, "{err}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_fail_rename_overwrite() {
     let dir = tmpdir("policy");
     let src = dir.join("报告.pdf");

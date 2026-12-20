@@ -2,8 +2,8 @@
 
 Minimal Windows desktop file/folder encryption tool. Select (or drag) one or
 more files/folders, set a password, and Tuck writes a single `.tuck` file next
-to each one. Select `.tuck` files to restore the exact originals. Originals are
-never deleted or modified. No tray, no daemon — closing the window exits.
+to each one. Select `.tuck` files to restore them. Tuck leaves the source in
+place and asks before replacing an existing destination.
 
 Tech: decoupled Rust core (`tuck-core`) + Tauri v2 GUI + NSIS installer.
 
@@ -31,9 +31,10 @@ integration. Tuck also checks GitHub Releases for updates itself — see
 irm https://raw.githubusercontent.com/butageek/tuck/main/tools/uninstall.ps1 | iex
 ```
 
-Removes the files, shortcut, `.tuck` association and context-menu keys, and
-tells Explorer to refresh immediately. Installed with `-InstallDir`? Pass the
-same `-InstallDir` to the uninstaller.
+The script removes the shortcut, association and context menus. In the install
+folder it removes only `tuck.exe`, `tuck.exe.new`, `WebView2Loader.dll` and
+`update.log`. Other DLLs stay in place. If you used `-InstallDir`, pass the
+same folder to the uninstaller.
 
 Windows PowerShell 5.1 cannot `iex` a script with a parameter block. There,
 save the script and run it as a file (same form for `uninstall.ps1`):
@@ -50,6 +51,34 @@ The NSIS installer from the releases page installs the same way.
 > Build-language note: Rust sources are English; the original product spec is
 > in [`tuck_windows.md`](tuck_windows.md). The installer is offered in English
 > and Simplified Chinese.
+
+## Keeping your files safe
+
+**Before encrypting**, save your work and pause any apps writing to the
+selected files. Tuck stops if it detects a file growing or shrinking while
+reading it. Changes that keep the same size can go undetected. If you see
+`source changed while reading`, close the app writing to that file and retry.
+Verify a restored copy before deleting your originals.
+
+**When the destination exists**, Tuck offers three choices. For decryption,
+it checks the password before showing the prompt.
+
+- **Save as** keeps both copies and picks a free name such as
+  `report (1).pdf` or `docs (1)`.
+- **Overwrite** replaces a file with a file or a folder with a folder.
+  Replacing a folder removes files that exist only in the old folder.
+- **Cancel** stops the batch. Items already completed stay in place.
+
+Tuck writes temporary output beside the destination. For a folder overwrite,
+it moves the old folder aside until the complete replacement is in place.
+If Tuck reports **replacement completed** but backup cleanup failed, the
+restored folder is ready to use. The message gives the location of the
+remaining old files. Check them before deleting that backup manually.
+
+**Closing the window** during encryption or decryption requests cancellation
+and waits for temporary files to be cleaned up. This can take a moment during
+password processing. Force-quitting can leave partial output on disk,
+including plaintext during decryption.
 
 ## Layout
 
@@ -89,15 +118,9 @@ Chunks (64 KiB plaintext each):
   Empty folders/files and deep/Unicode nesting round-trip byte-for-byte.
   Symlinks are rejected rather than followed.
 - Passwords and keys live in `zeroize::Zeroizing` buffers.
-- Writes go to a temp file/dir in the destination directory and are renamed
-  into place only after full success; any error or cancellation removes the
-  temp output. Existing targets are never silently overwritten: the core
-  takes a `ConflictPolicy` — `Fail` (default, `Error::TargetExists`,
-  existing file untouched), `Rename` (next free sibling: `report.pdf` ->
-  `report (1).pdf`, folders `docs` -> `docs (1)`), or `Overwrite` (explicit
-  temp-then-replace). The GUI always prompts Create new / Overwrite /
-  Cancel when the target exists (for decrypt, only after the password has
-  been verified).
+- Both writing and reading enforce a maximum of 1,000,000 folder entries,
+  1,024 UTF-8 bytes for the root name and 4,096 UTF-8 bytes per relative
+  path. Filesystem limits may be lower.
 - A renamed `.tuck` still decrypts to its original root name (stored inside
   the encrypted payload). Wrong password and corruption are indistinguishable
   by design: both report "wrong password or corrupted .tuck file".
@@ -105,7 +128,7 @@ Chunks (64 KiB plaintext each):
 ## Build
 
 Prereqs: Rust, Node.js. On Windows also: WebView2 runtime (the installer can
-download-bootstrapped it) and, for a native build, the MSVC toolchain.
+download it) and, for a native build, the MSVC toolchain.
 
 ```sh
 # Core engine + CLI tests
@@ -136,6 +159,12 @@ tuck-cli encrypt <path> [--overwrite|--rename]
 tuck-cli decrypt <path.tuck> [--overwrite|--rename]
 ```
 
+The CLI stops on an existing destination by default. Use `--rename` to keep
+both copies or `--overwrite` to replace the destination. The value after
+`--password` or `--password-env` is always treated as a value, even if it
+looks like an option. Prefer stdin or an environment variable to avoid
+putting passwords in shell history.
+
 ## In-app updates
 
 On launch Tuck makes one best-effort `releases/latest` check against the
@@ -144,6 +173,10 @@ anything without a click). The footer shows the running version, the updater
 status and a **Check for updates** / **Install update vX** action. When a
 newer release is available, a banner offers **Install update** or **Later**;
 after a failed install it shows why and lets you retry.
+
+Wait for file operations to finish before installing an update. Tuck blocks
+in-app installation during encryption or decryption and prevents new file
+operations while the installer runs.
 
 Installing reuses the official [`tools/install.ps1`](tools/install.ps1) — the
 same checksum-verified upgrade path as the one-liner — which stops Tuck,
@@ -185,14 +218,15 @@ and remove with [`windows/remove-context-menu.reg`](windows/remove-context-menu.
    Select several files and right-click **Tuck** → the existing window lists all
    of them (only one Tuck process/window). Drag additional files/folders in →
    they append to the list.
-6. Encrypt when `<name>.tuck` already exists → Create new / Overwrite /
+6. Encrypt when `<name>.tuck` already exists → Save as / Overwrite /
    Cancel prompt appears; same for decrypt onto an existing original.
    A wrong decrypt password errors immediately, with no prompt.
 7. Footer shows `Tuck vX.Y.Z` and updater status; **Check for updates** works.
    With a newer release available, the banner offers Install update / Later;
    installing closes Tuck, confirms the checksum, relaunches the new version,
    and leaves a transcript in `%LOCALAPPDATA%\Tuck\update.log`.
-8. Close the window → no `tuck` process remains in Task Manager.
+8. Close the window during a large restore. Check that Tuck exits and leaves
+   no partial plaintext or temporary output in the destination folder.
 9. Uninstall via Settings → Start Menu entry, association, and context-menu
    entries are gone.
 

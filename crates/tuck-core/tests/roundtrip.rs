@@ -546,6 +546,383 @@ fn fail_policy_leaves_existing_untouched_and_overwrite_replaces() {
 }
 
 #[test]
+fn folder_encrypt_detects_growth_of_later_file_preserves_existing() {
+    let dir = tmpdir("grow-folder");
+    let root = dir.join("docs");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("a.txt"), patterned(9000, 21)).unwrap();
+    fs::write(root.join("b.txt"), b"orig-b").unwrap();
+    let sentinel = dir.join("docs.tuck");
+    fs::write(&sentinel, b"sentinel").unwrap();
+    let changed = std::cell::Cell::new(false);
+    let bpath = root.join("b.txt");
+    let err = encrypt_path_with_policy(
+        &root,
+        b"pw",
+        ConflictPolicy::Overwrite,
+        TEST_PARAMS,
+        &AtomicBool::new(false),
+        |_| {
+            if !changed.get() {
+                changed.set(true);
+                fs::write(&bpath, b"orig-b-APPENDED").unwrap();
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(changed.get());
+    assert!(
+        matches!(err, Error::SourceChanged(_) | Error::InvalidFormat(_)),
+        "got {err:?}"
+    );
+    assert_eq!(
+        fs::read(&sentinel).unwrap(),
+        b"sentinel",
+        "existing target clobbered"
+    );
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn folder_encrypt_detects_shrinkage_of_later_file_preserves_existing() {
+    let dir = tmpdir("shrink-folder");
+    let root = dir.join("docs");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("a.txt"), patterned(9000, 22)).unwrap();
+    fs::write(root.join("b.txt"), patterned(9000, 23)).unwrap();
+    let sentinel = dir.join("docs.tuck");
+    fs::write(&sentinel, b"sentinel").unwrap();
+    let changed = std::cell::Cell::new(false);
+    let bpath = root.join("b.txt");
+    let err = encrypt_path_with_policy(
+        &root,
+        b"pw",
+        ConflictPolicy::Overwrite,
+        TEST_PARAMS,
+        &AtomicBool::new(false),
+        |_| {
+            if !changed.get() {
+                changed.set(true);
+                fs::write(&bpath, b"x").unwrap();
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, Error::SourceChanged(_) | Error::InvalidFormat(_)),
+        "got {err:?}"
+    );
+    assert_eq!(fs::read(&sentinel).unwrap(), b"sentinel");
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn single_file_encrypt_detects_growth_preserves_existing() {
+    let dir = tmpdir("grow-file");
+    let src = dir.join("a.bin");
+    fs::write(&src, patterned(9000, 24)).unwrap();
+    let sentinel = dir.join("a.bin.tuck");
+    fs::write(&sentinel, b"sentinel").unwrap();
+    let changed = std::cell::Cell::new(false);
+    let src2 = src.clone();
+    let err = encrypt_path_with_policy(
+        &src,
+        b"pw",
+        ConflictPolicy::Overwrite,
+        TEST_PARAMS,
+        &AtomicBool::new(false),
+        |_| {
+            if !changed.get() {
+                changed.set(true);
+                fs::write(&src2, patterned(12000, 25)).unwrap();
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, Error::SourceChanged(_) | Error::InvalidFormat(_)),
+        "got {err:?}"
+    );
+    assert_eq!(fs::read(&sentinel).unwrap(), b"sentinel");
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn overwrite_file_onto_existing_directory_refuses_preserves_dir() {
+    let dir = tmpdir("overwrite-file-onto-dir");
+    let src = dir.join("a.txt");
+    fs::write(&src, b"v1").unwrap();
+    let enc = encrypt(&src, b"pw").unwrap();
+    fs::remove_file(&src).unwrap();
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("sentinel.txt"), b"keep").unwrap();
+    let err = decrypt_path_with_policy(
+        &enc,
+        b"pw",
+        ConflictPolicy::Overwrite,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::TargetExists(_) | Error::InvalidPath(_) | Error::InvalidFormat(_)
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(fs::read(src.join("sentinel.txt")).unwrap(), b"keep");
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn overwrite_folder_onto_existing_file_refuses_preserves_file() {
+    let dir = tmpdir("overwrite-folder-onto-file");
+    let root = dir.join("docs");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("f.txt"), b"inside").unwrap();
+    let enc = encrypt(&root, b"pw").unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    fs::write(&root, b"keep-file").unwrap();
+    let err = decrypt_path_with_policy(
+        &enc,
+        b"pw",
+        ConflictPolicy::Overwrite,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::TargetExists(_) | Error::InvalidPath(_) | Error::InvalidFormat(_)
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(fs::read(&root).unwrap(), b"keep-file");
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn encrypt_overwrite_onto_existing_directory_refuses_preserves_dir() {
+    let dir = tmpdir("encrypt-onto-dir");
+    let src = dir.join("a.txt");
+    fs::write(&src, b"v1").unwrap();
+    let target = dir.join("a.txt.tuck");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("sentinel.txt"), b"keep").unwrap();
+    let err = encrypt_path_with_policy(
+        &src,
+        b"pw",
+        ConflictPolicy::Overwrite,
+        TEST_PARAMS,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::TargetExists(_) | Error::InvalidPath(_) | Error::InvalidFormat(_)
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(fs::read(target.join("sentinel.txt")).unwrap(), b"keep");
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn overwrite_folder_replaces_same_type_folder() {
+    let dir = tmpdir("overwrite-folder-ok");
+    let root = dir.join("docs");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("new.txt"), b"new-content").unwrap();
+    let enc = encrypt(&root, b"pw").unwrap();
+    fs::write(root.join("old.txt"), b"old").unwrap();
+    fs::remove_file(root.join("new.txt")).unwrap();
+    let out = decrypt_path_with_policy(
+        &enc,
+        b"pw",
+        ConflictPolicy::Overwrite,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(out, root);
+    assert_eq!(fs::read(root.join("new.txt")).unwrap(), b"new-content");
+    assert!(!root.join("old.txt").exists());
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fail_and_rename_do_not_clobber_target_appearing_mid_operation() {
+    let dir = tmpdir("race-target");
+    let src = dir.join("a.txt");
+    fs::write(&src, patterned(20000, 31)).unwrap();
+    let enc = encrypt(&src, b"pw").unwrap();
+    fs::remove_file(&src).unwrap();
+    // Fail: target appears during decrypt (first progress) -> preserved, error.
+    let appeared = std::cell::Cell::new(false);
+    let target = src.clone();
+    let target2 = target.clone();
+    let err = decrypt_path_with_policy(
+        &enc,
+        b"pw",
+        ConflictPolicy::Fail,
+        &AtomicBool::new(false),
+        |_| {
+            if !appeared.get() {
+                appeared.set(true);
+                fs::write(&target2, b"concurrent").unwrap();
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::TargetExists(_)), "got {err:?}");
+    assert_eq!(fs::read(&target).unwrap(), b"concurrent");
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    // Rename: target appears during decrypt -> writes (1), concurrent preserved.
+    let appeared2 = std::cell::Cell::new(false);
+    let target3 = target.clone();
+    let out = decrypt_path_with_policy(
+        &enc,
+        b"pw",
+        ConflictPolicy::Rename,
+        &AtomicBool::new(false),
+        |_| {
+            if !appeared2.get() {
+                appeared2.set(true);
+                // target (a.txt) already exists from the Fail case; nothing new needed
+                let _ = &target3;
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(out, dir.join("a (1).txt"));
+    assert_eq!(fs::read(&target).unwrap(), b"concurrent");
+    assert_eq!(fs::read(&out).unwrap(), patterned(20000, 31));
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cancel_before_publication_preserves_existing_target_encrypt() {
+    let dir = tmpdir("cancel-before-publish-enc");
+    let src = dir.join("empty.bin");
+    fs::write(&src, b"").unwrap();
+    let sentinel = dir.join("empty.bin.tuck");
+    fs::write(&sentinel, b"sentinel").unwrap();
+    let cancel = AtomicBool::new(false);
+    let err = encrypt_path_with_policy(
+        &src,
+        b"pw",
+        ConflictPolicy::Overwrite,
+        TEST_PARAMS,
+        &cancel,
+        |p| {
+            if p.total == 0 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Cancelled), "got {err:?}");
+    assert_eq!(fs::read(&sentinel).unwrap(), b"sentinel");
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cancel_before_publication_preserves_existing_target_decrypt() {
+    let dir = tmpdir("cancel-before-publish-dec");
+    let src = dir.join("a.txt");
+    fs::write(&src, b"hello-cancel").unwrap();
+    let enc = encrypt(&src, b"pw").unwrap();
+    fs::write(&src, b"sentinel").unwrap();
+    let cancel = AtomicBool::new(false);
+    let err = decrypt_path_with_policy(&enc, b"pw", ConflictPolicy::Overwrite, &cancel, |p| {
+        if p.total > 0 && p.done >= p.total {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    })
+    .unwrap_err();
+    assert!(matches!(err, Error::Cancelled), "got {err:?}");
+    assert_eq!(fs::read(&src).unwrap(), b"sentinel");
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn folder_overwrite_backup_cleanup_failure_keeps_published_output() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmpdir("backup-cleanup-fails");
+    let root = dir.join("docs");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("new.txt"), b"complete-new").unwrap();
+    let enc = encrypt(&root, b"pw").unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    // Old folder: directories 0,3,6,... with a keep file, files elsewhere,
+    // created in numeric order; entry 0 is made read-only so deleting the
+    // backup of the replaced folder fails part-way through.
+    fs::create_dir(&root).unwrap();
+    for i in 0..20 {
+        if i % 3 == 0 {
+            fs::create_dir(root.join(i.to_string())).unwrap();
+            fs::write(root.join(i.to_string()).join("keep"), b"old").unwrap();
+        } else {
+            fs::write(root.join(i.to_string()), b"old").unwrap();
+        }
+    }
+    let readonly = root.join("0");
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o500)).unwrap();
+    if fs::write(readonly.join("probe"), b"x").is_ok() {
+        // Root ignores mode bits; the failure cannot be simulated.
+        let _ = fs::remove_file(readonly.join("probe"));
+        let _ = fs::set_permissions(&readonly, fs::Permissions::from_mode(0o700));
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    let err = decrypt_path_with_policy(
+        &enc,
+        b"pw",
+        ConflictPolicy::Overwrite,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap_err();
+    // Publication is the commit point: the complete new output stays.
+    assert_eq!(
+        fs::read(root.join("new.txt")).unwrap(),
+        b"complete-new",
+        "published output was discarded on cleanup failure: {err:?}"
+    );
+    assert!(!root.join("0").exists(), "partial old folder was restored");
+    // The user is told replacement completed and where remnants remain.
+    let msg = err.to_string();
+    assert!(msg.contains("completed"), "{msg}");
+    let backups: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .filter(|n| n.contains("tmpbackup"))
+        .collect();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert!(msg.contains(&backups[0]), "{msg}");
+    let _ = fs::set_permissions(
+        dir.join(&backups[0]).join("0"),
+        fs::Permissions::from_mode(0o700),
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn inspect_reports_kind_and_target() {
     let dir = tmpdir("inspect");
     let root = dir.join("docs");
